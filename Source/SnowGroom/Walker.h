@@ -1,0 +1,29 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "Snowmobile.h"
+#include "Walker.generated.h"
+
+/** The player on foot. Walks where the camera points, sinks into powder and leaves footprints in the same snow as everything else. */
+UCLASS()
+class AWalker : public ASnowmobile
+{
+	GENERATED_BODY()
+public:
+	AWalker();
+	virtual void Init(ASnowGameMode* InMode) override;
+	virtual void Drive(float Dt, float Throttle, float Steer, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray) override;
+	virtual void Pose(float Dt, bool bRidden, bool bLight) override;
+	void Hop() { bLaunch = !bAir; }
+	float LookYaw = 0;            // forward means this way
+	bool bRun = false;
+	bool bHidden = false;         // seen through their own eyes
+	int32 Steps = 0;              // footfalls so far
+	float Firmness = 1;           // of the snow under the last one
+
+private:
+	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Shins;
+	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Arms;
+	float Stride = 0, Amp = 0, Sink = 0;
+	/** Machines are solid, and shaped like machines rather than circles. */
+	void KeepOut(FVector2D& At) const;
+};

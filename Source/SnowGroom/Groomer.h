@@ -1,0 +1,242 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "GameFramework/Pawn.h"
+#include "EngineDsp.h"
+#include "SnowGrains.h"
+#include "Groomer.generated.h"
+
+class ASnowGameMode;
+class UInstancedStaticMeshComponent;
+class USpotLightComponent;
+
+/** The snowcat. Motion is a custom tracked-vehicle model that rides directly on the FSnowField surface. Metres internally. */
+UCLASS()
+class AGroomer : public APawn
+{
+	GENERATED_BODY()
+public:
+	AGroomer();
+	void Init(ASnowGameMode* InMode);
+	virtual void Tick(float Dt) override;
+	void SaveState(FArchive& Ar);
+	/** Lays all loose snow down, e.g. before saving. */
+	void SettleGrains();
+	FSnowGrains Grains;
+
+	// Read by the HUD
+	static constexpr float BladeCapacity = 7.f;
+	static constexpr float MaxAngle = 25.f;   // degrees of yaw; positive casts snow to the right
+	static constexpr float MaxTilt = 0.36f;   // slope across the blade, about 20 degrees; positive lifts the right end
+	FVector2D Pos = FVector2D::ZeroVector;
+	float Yaw = 90, Speed = 0, BladeLift = 0.6f, BladeCmd = 0.6f, BladeTilt = 0, BladeAngle = 0, Load = 0, PitchDeg = 0, Powder = 0;
+	int32 Range = 2;
+	bool bAutoSteer = false;
+	bool bGuided = false;   // the blade is following a blueprint
+	bool bTiller = false, bLights = false, bWinch = false, bMap = false, bHelp = true, bPaused = false, bSlipping = false;
+	float WinchLength = 0;
+	float Height() const { return Z; }
+	bool Ready() const { return Mode != nullptr; }
+	bool bRiding = false;            // off the groomer, on Ride()
+	bool bSkiing = false;            // Ride() is the skis rather than the snowmobile
+	bool bWalking = false;           // Ride() is their own two feet
+	class ASnowmobile& Ride() const;
+	/** Where the player is, whichever machine they are on. */
+	FVector Here3() const;
+	FVector2D Here() const { return FVector2D(Here3()); }
+	float HereYaw() const;
+	// --- Mouse tools, also called by the HUD's buttons
+	enum class ETool : uint8 { None, Jump, Stake, Trail, Lamp, Cannon, Pile, Remove, Reshape };
+	enum class EPick : uint8 { None, Cannon, Lamp, Stake, Design, Sled, Groomer, Lift };
+	enum class EAct : uint8 { Toggle, TurnLeft, TurnRight, Hitch, Raise, Lower, Follow, Snow, Use, Remove };
+	enum class EVehicle { Groomer, Snowmobile, Skis, Foot };
+	EVehicle Vehicle() const { return !bRiding ? EVehicle::Groomer : bWalking ? EVehicle::Foot : bSkiing ? EVehicle::Skis : EVehicle::Snowmobile; }
+	/** The machine within reach of someone on foot, or Foot if there is none. */
+	EVehicle Within() const;
+	void GetInOrOut();
+	struct FPick
+	{
+		EPick Kind = EPick::None;
+		int32 Index = 0, Line = 0;
+		bool operator==(const FPick& O) const { return Kind == O.Kind && Index == O.Index && Line == O.Line; }
+	};
+	ETool Tool = ETool::None;
+	FPick Hover, Selected;
+	FVector ToolAt = FVector::ZeroVector;
+	bool bMenu = false;              // title screen over the live mountain
+	bool bToolAimed = false, bDrawingTrail = false;
+	bool bPad = false;               // last touched a controller rather than the keyboard
+	void SetTool(ETool To);
+	void DoPick(EAct Act);
+	bool PickAnchor(const FPick& P, FVector& Out) const;
+	FString PickName(const FPick& P) const;
+	/** Acts at the point a ray hits. False if there was nothing there to act on. */
+	bool ClickWorld(const FVector& Origin, const FVector& Dir);
+	void CancelClick();
+	void SwitchTo(EVehicle To, bool bWalk = false);
+	void RideLift();
+	// --- Skijoring: a rope from the snowmobile to the skis. See Skijoring.cpp
+	bool bRope = false;              // held at both ends
+	bool bPartner = false;           // someone else is out: driving the snowmobile, or on skis behind it
+	bool bOnTrail = false;           // the driver is following a trail
+	float TowPace = 0;               // m/s asked of the driver
+	void ToggleRope();
+	// --- Build mode: the view leaves the machine and flies
+	bool bFly = false;
+	void SetFly(bool bOn, bool bForTool = false);
+	float FlyHeight = 0;             // metres over the ground, which it keeps to by itself
+	/** The patch of ground being looked at: where the player is, or what they are flying over. */
+	FVector2D Eye() const;
+	void ToggleCannons();
+	void ToggleLamps();
+	void NextTime();
+	void ToggleSnowfall();
+	void TowHome();
+	/** Trail being looked at or drawn, or INDEX_NONE. */
+	int32 TrailHere() const;
+	void WidenTrail(float Metres);
+	// --- Editing a trail by its points
+	void EditTrail(int32 Trail);     // again to stop
+	bool Editing() const;
+	void UndoEdit();
+	int32 EditIndex = INDEX_NONE, HotPoint = INDEX_NONE, Grabbed = INDEX_NONE;
+	TArray<TArray<FVector2D>> EditPast;
+	/** The mouse button going down, moving and coming up along a ray. */
+	void EditPress(const FVector& O, const FVector& D);
+	void EditDrag(const FVector& O, const FVector& D);
+	void EditRelease();
+	bool EditRemove();
+	/** Fells every tree on a trail, top to bottom. */
+	void ClearTrail(int32 Trail);
+	void ToggleWinch();
+	int32 CamMode = 0;
+	void Say(const FString& S) { Toast = S; ToastAge = 0; }
+
+	FString Toast;
+	float ToastAge = 99;
+
+private:
+	UPROPERTY() TObjectPtr<class UCameraComponent> Camera;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Body;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Blade;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Arms;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Tiller;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Drum;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> GrainMesh;
+	UPROPERTY() TObjectPtr<class UProceduralMeshComponent> SkinMesh;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Cable;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Rope;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Cleats;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Puffs;
+	UPROPERTY() TArray<TObjectPtr<USpotLightComponent>> Lamps;
+	UPROPERTY() TObjectPtr<class UEngineSynth> Synth;
+	UPROPERTY() TObjectPtr<ASnowGameMode> Mode;
+	UPROPERTY() TObjectPtr<class UMaterialParameterCollection> ViewParams;
+
+	float Z = 0, VelZ = 0, YawRate = 0, SlideRight = 0, Throttle = 0, Steer = 0, TillerDrop = 0;
+	float TillerYaw = 90;   // world heading of the trailing tiller
+	FVector2D TillerAt() const;
+	FVector Up = FVector::UpVector;
+	float Odo[2] = { 0, 0 };
+	FVector WinchAnchor = FVector::ZeroVector;
+
+	void Look(bool bHeld, const FVector2D& Cursor);
+	bool bLooking = false;
+	bool bFlyForTool = false;        // lands again when the tool is put away
+	FVector FlyPos = FVector::ZeroVector, FlyVel = FVector::ZeroVector, FlyShown = FVector::ZeroVector;
+	float FlyGround = 0, LandBlend = 0;
+	FVector BeforeFly = FVector::ZeroVector;   // camera follow, yaw and pitch to come back to
+	void Fly(float Dt, const FVector2D& Move, float Rise, bool bFast);
+	FVector2D LookFrom = FVector2D::ZeroVector;
+	float CamYaw = 0, CamPitch = -16, CamDist = 13, CamFollow = 90;
+	FVector CamSmooth = FVector::ZeroVector;
+
+	struct FPuff { FVector P, V; float Age, Life, Size; };
+	TArray<FPuff> Puff;
+	TArray<FTransform> PuffXf, CleatXf;
+	int32 PuffCursor = 0;
+	float PuffDebt = 0;
+
+	void BuildMeshes();
+	void ReadInput(float Dt);
+	void Drive(float Dt);
+	void Work(float Dt);
+	// --- What the machine is doing, for the sound
+	EngineDsp::FInputs Heard;
+	float WasLift = 0, WasAngle = 0, WasTilt = 0, WasTiller = 0, WasSled = 0;
+	float CutVol = 0, MillVol = 0, TrackForce = 0;   // m3, m3 and m/s2, gathered over the frame's steps
+	float MoveFor[4] = {}, StillFor[4] = {};
+	bool bMoving[4] = {}, bEndStop = false;
+	float EngineKw = 0, KwParts[4] = {};   // tracks, blade, tiller, hydraulics
+	void Listen(float Dt);
+	float Thrown[2] = { 0, 0 };
+	float Milled = 0;                 // torn out by the drum, not yet a whole grain
+	float DrumAngle = 0, DrumRate = 0;
+	TArray<FTransform> GrainXf;
+	int32 GrainsShown = 0;
+	void DrawSkin();
+	void Pose(float Dt);
+	void MoveCamera(float Dt);
+	void Spray(const FVector& At, const FVector& Vel, float Size);
+	FTransform Frame() const;   // metres
+	void MouseInput(float Dt);
+	bool RayGround(const FVector& O, const FVector& D, FVector& Out) const;
+	void EachPick(TFunctionRef<void(FPick, const FVector&, float)> Fn) const;
+	FPick PickAt(const FVector& O, const FVector& D) const;
+	void ToolMove(const FVector& P);
+	float ToolYaw(const FVector2D& P) const;
+	void FinishTrail();
+	float ToolTurn = 0;
+	FVector2D RightFrom = FVector2D::ZeroVector;
+	void GuideBlade(float Dt);
+	FVector2D DropAt = FVector2D::ZeroVector;
+	TArray<FVector2D> EditBefore;
+	int32 PointAt(const FVector& O, const FVector& D) const;
+	TArray<FVector2D> Clearing;      // points still to be cleared, next one last
+	float ClearHalf = 0, ClearWait = 0;
+	int32 Felled = 0;
+	float DropLeft = 0;   // m3 still to fall from an ordered delivery
+	void Reset();
+
+	// Scripted run used by -GroomDemo to capture screenshots and check the simulation.
+	float DemoTime = 0;
+	int32 DemoShot = 0;
+	bool bDemoDressed = false, bTiltTested = false;
+	void Demo(float Dt);
+	void JumpDemo(float Dt);
+	void StakeDemo(float Dt);
+	void FollowLine();
+	void ToggleHitch();
+	void GearDemo(float Dt);
+	void SledDemo(float Dt);
+	void SoundDemo(float Dt);
+	void SkiDemo(float Dt);
+	void SkijorDemo(float Dt);
+	void DropRope(const TCHAR* Why);
+	void EndTow();
+	/** Both ends of the rope, and the pull between them. */
+	void DriveTow(float Dt);
+	void SteerDriver(float Dt);
+	void DrawRope();
+	/** The parked groomer is solid. */
+	void KeepOff(ASnowmobile& R) const;
+	float TowYaw = 0, DriverThrottle = 0, DriverSteer = 0, DriverStuck = 0, Dodge = 1;
+	void UiDemo(float Dt);
+	float SledThrottle = 0, SledSteer = 0;
+	EVehicle LeftRunning = EVehicle::Groomer;   // idling where it was parked
+	float PadHeld = 0;
+	void WalkDemo(float Dt);
+	void FlyDemo(float Dt);
+	int32 JumpsSeen = 0, CrashesSeen = 0;
+	float SledTop = 0;
+	int32 JumpPass = 0;
+	float StopFromPole = 0, StakeZ = 0, StakeCmd = 0;
+	bool bPadTest = false, bSawOne = false, bFlowClick = false;
+	int32 FlowWait = 0;
+	FVector2D SledFrom = FVector2D::ZeroVector;
+	bool bJumpBack = false;
+	void RutDemo(float Dt);
+	void PlowDemo(float Dt);
+	void InputTest(float Dt);
+	double DemoReal = 0, DemoLast = 0;
+	int32 DemoFrames = 0;
+};
