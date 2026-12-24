@@ -133,7 +133,7 @@ void ASnowmobile::Control(float Dt, float Throttle, float Steer, const FGround& 
 	const float GA = Gr.Along, GL = Gr.Across, Pack = Gr.Pack;
 	if (!bAir)
 	{
-		const float Grip = FMath::Lerp(8.f, 10.5f, Pack), Top = FMath::Lerp(22.f, 29.f, Pack);
+		const float Grip = FMath::Lerp(8.f, 10.5f, Pack) * (1 - 0.55f * Gr.Ice), Top = FMath::Lerp(22.f, 29.f, Pack);
 		float Push;
 		if (Throttle >= 0) Push = Throttle * Grip * (1 - FMath::Square(FMath::Clamp(Fwd / Top, 0.f, 1.f)));
 		else Push = Fwd > 0.5f ? Throttle * 11 : Fwd > -3 ? Throttle * 3 : 0;
@@ -147,7 +147,7 @@ void ASnowmobile::Control(float Dt, float Throttle, float Steer, const FGround& 
 			Fwd = FMath::Sign(Fwd) * FMath::Max(0.f, FMath::Abs(Fwd) - Drag * Dt);
 		}
 		Side += -9.81f * GL / FMath::Sqrt(1 + GL * GL) * Dt * 0.6f;
-		Side *= FMath::Exp(-Dt * FMath::Lerp(3.f, 4.5f, Pack));
+		Side *= FMath::Exp(-Dt * FMath::Lerp(3.f, 4.5f, Pack) * (1 - 0.8f * Gr.Ice));   // on ice it just keeps sliding
 		const float V = FMath::Abs(Fwd);
 		const float Turn = FMath::Min(1.9f, 0.3f * Throttle + V * 0.32f) * (1 - 0.6f * FMath::Clamp(V / 30, 0.f, 1.f)) * (Fwd < -0.3f ? -1 : 1);
 		YawRate = FMath::FInterpTo(YawRate, Steer * FMath::Max(0.f, FMath::Abs(Turn)) * FMath::Sign(Turn), Dt, 6);
@@ -164,7 +164,7 @@ void ASnowmobile::Drive(float Dt, float Throttle, float Steer, FSnowGrains& Grai
 	const float Pack = F.PackAt(Pos.X, Pos.Y);
 	float Fwd = Vel | H, Side = Vel | R;
 
-	Control(Dt, Throttle, Steer, { G, GA, GL, Pack }, Fwd, Side);
+	Control(Dt, Throttle, Steer, { G, GA, GL, Pack, F.IceAt(Pos.X, Pos.Y) }, Fwd, Side);
 	Vel = H * Fwd + R * Side;
 	Yaw = FRotator::NormalizeAxis(Yaw + FMath::RadiansToDegrees(YawRate) * Dt);
 	H = Heading(Yaw);

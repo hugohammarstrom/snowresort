@@ -231,10 +231,10 @@ void FSnowField::SampleNode(int32 IX, int32 IY, float StaticGround, float Static
 	int32 N;
 	if (const FSnowPage* P = FindPage(IX, IY, N))
 	{
-		Out = { P->Ground[N] + P->Depth[N], P->Depth[N], P->Groom[N], P->Track[N], P->Lat[N], P->Odo[N] };
+		Out = { P->Ground[N] + P->Depth[N], P->Depth[N], P->Groom[N], P->Track[N], P->Lat[N], P->Odo[N], ClearIce(*P, N) };
 		return;
 	}
-	Out = { StaticGround + StaticSnow, StaticSnow, 0, 0, 0, 0 };
+	Out = { StaticGround + StaticSnow, StaticSnow, 0, 0, 0, 0, 0 };
 }
 
 template <typename F>
@@ -270,7 +270,7 @@ void FSnowField::Shave(const FSnowTool& T, TFunctionRef<void(const FVector2D&, f
 		const float Plan = Floor ? Floor(FVector2D(IX * (double)Cell, IY * (double)Cell)) - P.Ground[N] : -MAX_flt;
 		if (Plan > -1000) Edge = FMath::Max(Edge, Plan);   // a planned grade may cut into the base, but never past itself
 		else if (Edge < Firm) Edge = FMath::Lerp(Firm, Edge, 0.3f);
-		const float Cut = P.Depth[N] - FMath::Max(Edge, FMath::Min(MinDepth, P.Depth[N]));
+		const float Cut = P.Depth[N] - FMath::Max(Edge, FMath::Min(Least(P, N, MinDepth), P.Depth[N]));
 		if (Cut < 0.004f) return;
 		// Tumbling crushes the air out of powder. Snow that has already been moved or packed keeps its volume.
 		const float Yield = FMath::Lerp(0.4f, 1.f, FMath::Min(1.f, P.Pack[N] / 0.45f));
@@ -303,7 +303,7 @@ void FSnowField::Relax(const FVector2D& Center, float HalfSize)
 				// Per 25 cm cell: undisturbed snow holds a rut wall, snow that was thrown there slumps to a bank.
 				const float MaxStep = A->Pack[NA] > 0.2f ? 0.17f : 0.38f;
 				if (Diff <= MaxStep) continue;
-				const float Move = FMath::Min((Diff - MaxStep) * 0.35f, A->Depth[NA] - 0.05f);
+				const float Move = FMath::Min((Diff - MaxStep) * 0.35f, A->Depth[NA] - Least(*A, NA, 0.05f));
 				if (A->Pack[NA] > 0.9f || Move <= 0.002f) continue;
 				A->Depth[NA] -= Move;
 				B->Depth[NB] += Move;
@@ -370,9 +370,10 @@ void FSnowField::PressTrack(const FSnowTool& T, float Odometer, float Travel, fl
 	float Squeezed = 0;
 	ForEach(T, 0, [&](FSnowPage& P, int32 N, int32, int32, float A, float)
 	{
-		if (P.Depth[N] < 0.05f) return;
+		const float Keep = Least(P, N, 0.05f);
+		if (P.Ice[N] > 0 ? P.Depth[N] < Keep + 1e-4f : P.Depth[N] < Keep) return;   // bare ground and bare ice take no print
 		const float Packed = (1 - P.Pack[N]) * Gain;
-		const float Sink = FMath::Min(MaxSink * Packed * FMath::Min(1.f, P.Depth[N]), P.Depth[N] - 0.05f);
+		const float Sink = FMath::Min(MaxSink * Packed * FMath::Min(1.f, P.Depth[N]), P.Depth[N] - Keep);
 		P.Depth[N] -= Sink;
 		P.Pack[N] += Packed;
 		P.Groom[N] = 0;
@@ -408,7 +409,7 @@ void FSnowField::Mill(const FSnowTool& T, TFunctionRef<void(const FVector2D&, fl
 	constexpr float Milled = 0.5f;   // packing of freshly chopped snow, which also marks a cell as already done
 	ForEach(T, 0, [&](FSnowPage& P, int32 N, int32 IX, int32 IY, float, float)
 	{
-		if (P.Depth[N] < 0.15f || FMath::Abs(P.Pack[N] - Milled) < 0.06f) return;
+		if (P.Ice[N] > 0 || P.Depth[N] < 0.15f || FMath::Abs(P.Pack[N] - Milled) < 0.06f) return;
 		const float Bite = FMath::FRandRange(0.015f, 0.055f);
 		P.Depth[N] -= Bite;
 		P.Pack[N] = Milled;
@@ -426,7 +427,7 @@ void FSnowField::Till(const FSnowTool& T)
 	double Sum = 0;
 	ForEach(T, 0.6f, [&](FSnowPage& P, int32 N, int32, int32, float A, float L)
 	{
-		if (P.Depth[N] < Cover) return;
+		if (P.Depth[N] < Cover || P.Ice[N] > 0) return;   // the tiller rides over a rink
 		// Groom fades over exactly one cell at the ends, so the edge of the corduroy is a clean line at any heading.
 		const float Edge = FMath::Clamp((T.HalfWidth - FMath::Abs(L)) / Cell + 0.5f, 0.f, 1.f);
 		if (Edge >= P.Groom[N])
@@ -461,6 +462,36 @@ void FSnowField::Till(const FSnowTool& T)
 	}
 }
 
+void FSnowField::Freeze(const FSnowTool& T, TFunctionRef<float(float, float)> Cover, bool bKeepSnow)
+{
+	ForEach(T, 0, [&](FSnowPage& P, int32 N, int32, int32, float A, float L)
+	{
+		const float C = Cover(A, L);
+		if (C <= 0) return;
+		const float Top = FMath::Max(0.05f, T.Z - P.Ground[N]);
+		P.Ice[N] = C;
+		P.IceTop[N] = Top;
+		if (bKeepSnow && P.Depth[N] >= Top) return;
+		// Water finds its own level: it fills what is low and takes the last bumps with it. That volume comes from the hose.
+		CompactedVolume -= (Top - P.Depth[N]) * CellArea;
+		P.Depth[N] = Top;
+		P.Pack[N] = 1;
+		P.Groom[N] = P.Track[N] = 0;
+	});
+}
+
+void FSnowField::Thaw(const FSnowTool& T)
+{
+	ForEach(T, 0, [&](FSnowPage& P, int32 N, int32, int32, float, float) { P.Ice[N] = P.IceTop[N] = 0; });
+}
+
+float FSnowField::IceAt(double X, double Y) const
+{
+	int32 N;
+	const FSnowPage* P = FindPage(FMath::RoundToInt32(X / Cell), FMath::RoundToInt32(Y / Cell), N);
+	return P ? ClearIce(*P, N) : 0.f;
+}
+
 void FSnowField::Snowfall(float Metres)
 {
 	if (!Pages.Num()) return;
@@ -475,7 +506,13 @@ void FSnowField::Snowfall(float Metres)
 		for (int32 N = 0; N < FSnowPage::Num; ++N)
 		{
 			// Fresh snow drifts back toward the natural surface rather than piling up forever.
-			P.Depth[N] += (P.Base[N] - P.Depth[N]) * FMath::Min(1.f, Fall * 1.5f);
+			if (P.Ice[N] <= 0) P.Depth[N] += (P.Base[N] - P.Depth[N]) * FMath::Min(1.f, Fall * 1.5f);
+			else if (P.Depth[N] - P.IceTop[N] < 0.2f)
+			{
+				// Ice has no natural depth of snow to return to: it simply gets covered, until someone clears it.
+				P.Depth[N] += Fall;
+				P.Pack[N] = FMath::Lerp(P.Pack[N], 0.2f, FMath::Min(1.f, Fall / 0.05f));
+			}
 			P.Groom[N] = FMath::Max(0.f, P.Groom[N] - Fall * 9);
 			P.Track[N] = FMath::Max(0.f, P.Track[N] - Fall * 12);
 			P.Pack[N] = FMath::Max(0.f, P.Pack[N] - Fall * 3);

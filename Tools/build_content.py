@@ -62,7 +62,7 @@ def finish(m, *usages):
 
 ISM = unreal.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES
 
-# Roughness doubles as a code for the outline pass: 1.0 = snow (silhouettes only), 0.5 = never outlined, else full ink.
+# Roughness doubles as a code for the outline pass: 1.0 = snow (silhouettes only), 0.5 or below 0.3 (ice) = never outlined, else full ink.
 
 # --- M_Toon: vertex colour, alpha < 1 glows -----------------------------------------------------
 m = material("M_Toon")
@@ -129,7 +129,7 @@ const(m, 0.0, P.MP_SPECULAR)
 finish(m, ISM)
 
 # --- M_Snow -------------------------------------------------------------------------------------
-# Vertex colour: R groomed, G track imprint, B bare rock. UV0: metres across the tiller, metres along the track.
+# Vertex colour: R groomed, G track imprint, B bare rock, A all but ice. UV0: metres across the tiller, metres along the track.
 RIDGES = """
 float g = smoothstep(0.42, 0.58, C.r);
 float t = smoothstep(0.6, 0.95, C.g) * (1 - g);
@@ -146,7 +146,9 @@ uv = node(m, "TextureCoordinate")
 wp = node(m, "WorldPosition")
 vn = node(m, "VertexNormalWS")
 src = {"C": (vc, ""), "UV": (uv, ""), "WP": (wp, ""), "N": (vn, "")}
-out(custom(m, RIDGES + """
+look = {"C": (vc, ""), "UV": (uv, ""), "WP": (wp, ""), "A": (vc, "A"), "Cam": (node(m, "CameraPositionWS"), "")}
+ICE = "float ice = smoothstep(0.4, 0.6, 1 - A);\n"
+out(custom(m, RIDGES + ICE + """
 float3 powder = float3(0.86, 0.91, 0.97);
 // Soft painterly wind-drift bands in the untouched snow.
 float2 w = WP.xy / 100;
@@ -158,8 +160,20 @@ float3 c = lerp(powder, track, t);
 c = lerp(c, cord, g);
 float strata = sin(WP.z / 100 * 1.6 + 1.4 * sin(w.x * 0.11) + 1.4 * sin(w.y * 0.13));
 float3 rock = lerp(float3(0.16, 0.17, 0.22), float3(0.24, 0.25, 0.31), smoothstep(-0.1, 0.1, strata));
-return lerp(c, rock, smoothstep(0.35, 0.6, C.b));
-""", T.CMOT_FLOAT3, src), P.MP_BASE_COLOR)
+c = lerp(c, rock, smoothstep(0.35, 0.6, C.b));
+if (ice <= 0) return c;
+// Natural ice: deep and blue where you look down into it, taking the colour of the sky further off. Clouded in patches.
+float3 eye = Cam - WP;
+float graze = pow(1 - saturate(eye.z / max(1, length(eye))), 3);
+float cloud = sin(w.x * 0.55 + 1.9 * sin(w.y * 0.41)) * sin(w.y * 0.47 + 1.6 * sin(w.x * 0.37));
+float3 deep = lerp(float3(0.16, 0.40, 0.58), float3(0.27, 0.53, 0.69), smoothstep(-0.05, 0.05, cloud));
+// Streaks of light lying across it, as a painter would show a shine. They follow the viewer.
+float2 away = normalize(eye.xy + 0.001);
+float s = dot(w - Cam.xy / 100, away) * 0.9 + 0.12 * dot(w - Cam.xy / 100, float2(-away.y, away.x));
+float shine = smoothstep(0.86, 0.90, sin(s + 1.3 * sin(s * 0.37))) * (0.25 + 0.5 * graze);
+float3 sheet = lerp(lerp(deep, float3(0.55, 0.76, 0.90), graze * 0.8), float3(0.88, 0.96, 1.0), shine);
+return lerp(c, sheet, ice);
+""", T.CMOT_FLOAT3, look), P.MP_BASE_COLOR)
 out(custom(m, RIDGES + """
 // Bump from the ridge height field, so ridges follow the curve the cat actually drove.
 float h = ridge * fu * 4.0 + cleat * fv * 5.0;
@@ -169,8 +183,8 @@ float det = dot(px, r1);
 float3 grad = sign(det) * (ddx(h) * r1 + ddy(h) * r2);
 return normalize(abs(det) * N - grad + N * 1e-5);
 """, T.CMOT_FLOAT3, src, 300), P.MP_NORMAL)
-const(m, 1.0, P.MP_ROUGHNESS)
-const(m, 0.0, P.MP_SPECULAR)
+out(custom(m, ICE + "return lerp(1.0, 0.2, ice);", T.CMOT_FLOAT1, {"A": (vc, "A")}, 500), P.MP_ROUGHNESS)
+out(custom(m, ICE + "return 0.45 * ice;", T.CMOT_FLOAT1, {"A": (vc, "A")}, 600), P.MP_SPECULAR)   # lamps and a low sun glitter in it
 finish(m)
 
 # --- M_Grade, M_GradeLine: how far the snow is from the staked grade ------------------------------
@@ -243,7 +257,7 @@ float2 uv = GetDefaultSceneTextureUV(Parameters, 14);
 float2 px = GetSceneTextureViewSize(14).zw;
 float d0 = Dep.r, r0 = Rgh.r;
 float3 n0 = Nrm.xyz;
-if (d0 > 1500000 || abs(r0 - 0.5) < 0.06) return Col.rgb;
+if (d0 > 1500000 || abs(r0 - 0.5) < 0.06 || r0 < 0.3) return Col.rgb;
 float w = max(1.0, GetSceneTextureViewSize(14).y / 1080.0) * lerp(1.35, 0.8, saturate(d0 / 12000));
 float2 o[4] = { float2(1, 0), float2(0, 1), float2(0.7, 0.7), float2(0.7, -0.7) };
 float sil = 0, crease = 0;

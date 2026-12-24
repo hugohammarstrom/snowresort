@@ -155,7 +155,7 @@ void ASnowTerrain::MeshChunk(FChunk& C)
 			Nrm[N] = FVector(S[M - 1].Height - S[M + 1].Height, S[M - Side].Height - S[M + Side].Height, 2 * Step).GetSafeNormal();
 			UV[N] = FVector2D(P.Lat, P.Odo);
 			const float Rock = 1.f - FMath::SmoothStep(0.03f, 0.2f, P.Depth);
-			Col[N] = FColor(FMath::RoundToInt(255 * P.Groom), FMath::RoundToInt(255 * P.Track), FMath::RoundToInt(255 * Rock), 255);
+			Col[N] = FColor(FMath::RoundToInt(255 * P.Groom), FMath::RoundToInt(255 * P.Track), FMath::RoundToInt(255 * Rock), 255 - FMath::RoundToInt(255 * P.Ice));
 		}
 
 	UProceduralMeshComponent* Mesh = C.Mesh.Get();
