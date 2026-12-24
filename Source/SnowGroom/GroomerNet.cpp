@@ -5,9 +5,11 @@
 #include "EngineSynth.h"
 #include "EngineUtils.h"
 #include "Groomer.h"
+#include "Horse.h"
 #include "Net/UnrealNetwork.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Skater.h"
 #include "Skier.h"
 #include "SnowGameState.h"
 #include "SnowGear.h"
@@ -27,7 +29,7 @@ void AGroomer::EndPlay(const EEndPlayReason::Type Reason)
 {
 	// A friend going home takes their machines along. When the whole world closes, saving still needs them.
 	if (Reason == EEndPlayReason::Destroyed)
-		for (AActor* A : { (AActor*)MySled, (AActor*)MySkis, (AActor*)MyFeet }) if (A) A->Destroy();
+		for (AActor* A : { (AActor*)MySled, (AActor*)MySkis, (AActor*)MyHorse, (AActor*)MyFeet, (AActor*)MySkates }) if (A) A->Destroy();
 	Super::EndPlay(Reason);
 }
 
@@ -50,11 +52,12 @@ bool AGroomer::NetPose(FArchive& Ar)
 	Ar << Count << On << Is << Hold << Placed << Pos << Z << U << Yaw << Speed << YawRate << BladeLift << BladeTilt << BladeAngle << TillerYaw << Load;
 	if (Ar.IsLoading())
 	{
-		if (Ar.IsError() || On > (uint8)EVehicle::Foot || (bPosed && int32(Count - PoseCount) <= 0)) return false;   // overtaken by a newer one
+		if (Ar.IsError() || On > (uint8)EVehicle::Skates || (bPosed && int32(Count - PoseCount) <= 0)) return false;   // overtaken by a newer one
 		PoseCount = Count;
 		bRiding = On != (uint8)EVehicle::Groomer;
 		bSkiing = On == (uint8)EVehicle::Skis;
 		bWalking = On == (uint8)EVehicle::Foot;
+		bSkating = On == (uint8)EVehicle::Skates;
 		bTiller = Is & 1;
 		bLights = Is & 2;
 		bWinch = Is & 4;
@@ -76,7 +79,9 @@ bool AGroomer::NetPose(FArchive& Ar)
 	if (bWinch) Ar << WinchAnchor;
 	MySled->Net(Ar);
 	if (bSkiing || bPartner) MySkis->Net(Ar);
+	if (bSkiing && bPartner) MyHorse->Net(Ar);
 	if (bWalking) MyFeet->Net(Ar);
+	if (bSkating) MySkates->Net(Ar);
 
 	// Loose snow: how much is heaped along the blade, and how much was thrown since the last time.
 	Ar << Flung << Churned;
@@ -146,7 +151,7 @@ void AGroomer::TakePose(const TArray<uint8>& Bytes)
 	if (!NetPose(Ar)) { Back(); return; }
 	auto Sane = [](const FVector2D& P) { return FMath::Abs(P.X) <= Snow::WorldHalf && FMath::Abs(P.Y) <= Snow::WorldHalf; };
 	if (!Sane(Pos) || !(FMath::Abs(Z) < 10000) || !FMath::IsFinite(Yaw) || !FMath::IsFinite(TillerYaw) || !(FMath::Abs(Speed) < 100) || !(FMath::Abs(YawRate) < 100) || !(FMath::Abs(Load) < 100)
-		|| !(FMath::Abs(BladeLift) < 3) || !(FMath::Abs(BladeTilt) < 2) || !(FMath::Abs(BladeAngle) < 90) || !Sane(MySled->Pos) || !Sane(MySkis->Pos) || !Sane(MyFeet->Pos))
+		|| !(FMath::Abs(BladeLift) < 3) || !(FMath::Abs(BladeTilt) < 2) || !(FMath::Abs(BladeAngle) < 90) || !Sane(MySled->Pos) || !Sane(MySkis->Pos) || !Sane(MyHorse->Pos) || !Sane(MyFeet->Pos) || !Sane(MySkates->Pos))
 	{
 		Back();
 		Speed = YawRate = Load = 0;
@@ -185,9 +190,11 @@ void AGroomer::Follow(float Dt)
 	BladeLift += (AimBlade.X - BladeLift) * K;
 	BladeTilt += (AimBlade.Y - BladeTilt) * K;
 	BladeAngle += (AimBlade.Z - BladeAngle) * K;
-	if (Vehicle() == EVehicle::Snowmobile || (bSkiing && bPartner)) MySled->Coast(Dt);
+	if (Vehicle() == EVehicle::Snowmobile) MySled->Coast(Dt);
+	if (bSkiing && bPartner) MyHorse->Coast(Dt);
 	if (bSkiing || bPartner) MySkis->Coast(Dt);
 	if (bWalking) MyFeet->Coast(Dt);
+	if (bSkating) MySkates->Coast(Dt);
 
 	// Dust, where their own screen has it.
 	const FTransform X = Frame();
@@ -200,7 +207,9 @@ void AGroomer::Follow(float Dt)
 		const FVector L = bRear ? FVector(-3.1, FMath::FRandRange(-2.6, 2.6), 0.4) : FVector(3.75, FMath::FRandRange(-2.8, 2.8), BladeLift + 0.3);
 		Spray(X.TransformPosition(L), Fwd * Speed * (bRear ? -0.1 : 0.8) + Right * FMath::Sign(L.Y) * 0.6 + FVector(0, 0, 1.4), 0.21f);
 	}
-	if (bRiding && !bWalking && !Ride().bAir && Ride().Speed() > 4 && FMath::FRand() < Dt * 25)
+	if (bSkating && MySkates->Scrape() > 0.5f && FMath::FRand() < Dt * 40)
+		Spray(FVector(MySkates->Pos, MySkates->Z + 0.04), FVector(MySkates->Vel, FMath::FRandRange(0.3, 1.6)), 0.09f);
+	if (bRiding && !bWalking && !bSkating && !Ride().bAir && Ride().Speed() > 4 && FMath::FRand() < Dt * 25)
 		Spray(FVector(Ride().Pos - Toward(Ride().Yaw) * (bSkiing ? 0.5 : 1.35), Ride().Z + 0.1), FVector(Ride().Vel * 0.3, FMath::FRandRange(0.8, 2.4)), bSkiing ? 0.13f : 0.2f);
 }
 
@@ -260,10 +269,11 @@ void AGroomer::KeepClear()
 		}
 		ASnowmobile& Me = Ride();
 		if (Me.bAir) continue;
-		const double R = bWalking ? 0.35 : 0.8;
+		const double R = bWalking || bSkating ? 0.35 : 0.8;
 		bool bHit = false;
 		for (const float B : { 1.8f, -1.8f }) bHit |= Push(Me.Pos, O.Pos + Toward(O.Yaw) * B, 2.3 + R);
-		if (O.bRiding) bHit |= Push(Me.Pos, O.Ride().Pos, (O.bWalking ? 0.35 : 0.8) + R);
+		if (O.bRiding) bHit |= Push(Me.Pos, O.Ride().Pos, (O.bWalking || O.bSkating ? 0.35 : 0.8) + R);
+		if (O.bSkiing && O.bPartner) bHit |= Push(Me.Pos, O.MyHorse->Pos, 0.9 + R);
 		if (O.MySled->bOut) bHit |= Push(Me.Pos, O.MySled->Pos, 0.8 + R);
 		if (bHit) Me.Vel *= 0.85;
 	}

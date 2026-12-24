@@ -15,6 +15,7 @@
 #include "SnowGear.h"
 #include "SnowPark.h"
 #include "SnowPlayerController.h"
+#include "SnowRink.h"
 #include "SnowScenery.h"
 #include "SnowSky.h"
 #include "SnowTerrain.h"
@@ -240,6 +241,7 @@ void ASnowGameState::WriteThing(EThing Kind, int32 I, FArchive& Ar) const
 	case EThing::Design: { FSnowDesign D = Park->Designs[I]; D.Serialize(Ar); break; }
 	case EThing::Line: WriteList(Ar, Park->Lines[I].Stakes); break;
 	case EThing::Trail: { FTrail T = Trails->Trails[I]; Ar << T.Name << T.Plan; WriteList(Ar, T.Path); WriteList(Ar, T.Clicks); break; }
+	case EThing::Rink: { FRink R = Rink->Rinks[I]; uint8 Stage = (uint8)R.Stage(); Ar << R.Pos << R.Yaw << R.Z << R.Size << Stage; break; }
 	case EThing::Weather: { int32 Time = Sky->Time; bool bSnow = Sky->bSnowing, bLamps = Gear->bLampsOn; Ar << Time << bSnow << bLamps; break; }
 	default: break;
 	}
@@ -271,6 +273,7 @@ void ASnowGameState::TellThings()
 	for (int32 I = 0; I < Park->Designs.Num(); ++I) Look(EThing::Design, I, Park->Designs[I].Id);
 	for (int32 I = 0; I < Park->Lines.Num(); ++I) Look(EThing::Line, I, Park->Lines[I].Id);
 	for (int32 I = 0; I < Trails->Trails.Num(); ++I) if (Trails->Trails[I].bOpen) Look(EThing::Trail, I, Trails->Trails[I].Id);   // one being drawn is private
+	for (int32 I = 0; I < Rink->Rinks.Num(); ++I) Look(EThing::Rink, I, Rink->Rinks[I].Id);
 	uint32 One = 1;
 	Look(EThing::Weather, 0, One);
 	for (auto It = Described.CreateIterator(); It; ++It)
@@ -399,6 +402,15 @@ bool ASnowGameState::HearThing(const TArray<uint8>& Body)
 		At = Trails->SetTrail(T);
 		break;
 	}
+	case EThing::Rink:
+	{
+		FRink R;
+		uint8 Stage = 0;
+		Ar << R.Pos << R.Yaw << R.Z << R.Size << Stage;
+		if (Ar.IsError() || !Sane(FVector(R.Pos, R.Z)) || !Sane(R.Yaw) || R.Size < 0 || R.Size > 2 || Stage > (uint8)FRink::EStage::Ice) return false;
+		At = Rink->SetRink(Id, R, (FRink::EStage)Stage);
+		break;
+	}
 	case EThing::Weather:
 	{
 		int32 Time = 0;
@@ -442,6 +454,7 @@ bool ASnowGameState::HearGone(const TArray<uint8>& Body)
 	case EThing::Lamp: if ((I = Find(Gear->Lamps)) != INDEX_NONE) { Gear->RemoveLamp(I); Pick = AGroomer::EPick::Lamp; } break;
 	case EThing::Design: if ((I = Find(Park->Designs)) != INDEX_NONE) { Park->RemoveDesign(I); Pick = AGroomer::EPick::Design; } break;
 	case EThing::Line: if ((I = Find(Park->Lines)) != INDEX_NONE) { Park->RemoveLine(I); Pick = AGroomer::EPick::Stake; } break;
+	case EThing::Rink: if ((I = Find(Rink->Rinks)) != INDEX_NONE) { Rink->Remove(I); Pick = AGroomer::EPick::Rink; } break;
 	case EThing::Trail: if ((I = Find(Trails->Trails)) != INDEX_NONE) { Trails->RemoveTrail(I); if (Groomer) Groomer->TrailGone(I); } break;
 	default: break;
 	}

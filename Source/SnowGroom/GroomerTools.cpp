@@ -7,6 +7,7 @@
 #include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowPark.h"
+#include "SnowRink.h"
 #include "SnowScenery.h"
 #include "SnowSky.h"
 #include "SnowTerrain.h"
@@ -63,6 +64,8 @@ void AGroomer::EachPick(TFunctionRef<void(FPick, const FVector&, float)> Fn) con
 	if (MySled->bOut && Vehicle() != EVehicle::Snowmobile) Fn({ EPick::Sled, 0 }, FVector(MySled->Pos, MySled->Z + 0.6), 1.4f);
 	if (bRiding) Fn({ EPick::Groomer, 0 }, FVector(Pos, Z + 1.6), 2.8f);
 	const FVector2D L = Mode->Scenery->LiftBottom;
+	// Only their middles; the whole sheet can be clicked, see PickAt.
+	for (int32 I = 0; I < Mode->Rink->Rinks.Num(); ++I) Fn({ EPick::Rink, I }, FVector(Mode->Rink->Rinks[I].Pos, Mode->Rink->Rinks[I].Z + 0.3), 0.01f);
 	Fn({ EPick::Lift, 0 }, FVector(L, F.SurfaceAt(L.X, L.Y) + 3.5), 4.5f);
 }
 
@@ -81,7 +84,8 @@ bool AGroomer::PickAnchor(const FPick& Want, FVector& Out) const
 AGroomer::FPick AGroomer::PickAt(const FVector& O, const FVector& D) const
 {
 	FVector Hit;
-	const double Wall = RayGround(O, D, Hit) ? FVector::Distance(O, Hit) + 3 : 1e9;
+	const bool bGround = RayGround(O, D, Hit);
+	const double Wall = bGround ? FVector::Distance(O, Hit) + 3 : 1e9;
 	FPick Best;
 	double Score = 1;
 	EachPick([&](FPick P, const FVector& At, float Radius)
@@ -94,6 +98,8 @@ AGroomer::FPick AGroomer::PickAt(const FVector& O, const FVector& D) const
 		Score = Miss;
 		Best = P;
 	});
+	// Whatever stands on a rink goes before the rink itself.
+	if (Best.Kind == EPick::None && bGround) if (const int32 I = Mode->Rink->At(FVector2D(Hit)); I != INDEX_NONE) Best = { EPick::Rink, I };
 	return Best;
 }
 
@@ -107,6 +113,7 @@ FString AGroomer::PickName(const FPick& P) const
 	case EPick::Design: return Mode->Park->Designs.IsValidIndex(P.Index) ? Mode->Park->Designs[P.Index].Name() : FString();
 	case EPick::Sled: return TEXT("Snowmobile");
 	case EPick::Groomer: return TEXT("Groomer");
+	case EPick::Rink: return Mode->Rink->Rinks.IsValidIndex(P.Index) ? Mode->Rink->Rinks[P.Index].Name() : FString();
 	case EPick::Lift: return TEXT("Chairlift");
 	default: return FString();
 	}
@@ -120,13 +127,13 @@ void AGroomer::SetTool(ETool To)
 	ToolTurn = 0;
 	bToolAimed = false;
 	Selected = FPick();
-	Mode->Park->bPlanning = false;
+	Mode->Park->bPlanning = Mode->Rink->bPlanning = false;
 	Mode->Gear->ShowGhost(0, FVector2D::ZeroVector, 0);
 	EditRelease();
 	EditIndex = HotPoint = INDEX_NONE;
 	EditPast.Reset();
-	// Runs and lights are laid out over the whole hill, which is best seen from above it.
-	if (Tool == ETool::Trail || Tool == ETool::Lamp || Tool == ETool::Reshape) SetFly(true, true);
+	// Runs, lights and rinks are laid out over the whole hill, which is best seen from above it.
+	if (Tool == ETool::Trail || Tool == ETool::Lamp || Tool == ETool::Rink || Tool == ETool::Reshape) SetFly(true, true);
 	else if (Tool == ETool::None && bFlyForTool) SetFly(false);
 }
 
@@ -290,6 +297,12 @@ void AGroomer::ToolMove(const FVector& P)
 	const FVector2D P2(P);
 	Mode->Gear->ShowGhost(Tool == ETool::Lamp ? 1 : Tool == ETool::Cannon ? 2 : 0, P2, ToolYaw(P2));
 	Mode->Park->bPlanning = Tool == ETool::Jump;
+	Mode->Rink->bPlanning = Tool == ETool::Rink;
+	if (Tool == ETool::Rink)
+	{
+		Mode->Rink->Preview.Pos = P2;
+		Mode->Rink->Preview.Yaw = ToolYaw(P2);
+	}
 	if (Tool == ETool::Jump)
 	{
 		FSnowDesign& D = Mode->Park->Preview;
@@ -332,6 +345,18 @@ bool AGroomer::ClickWorld(const FVector& O, const FVector& D)
 		Mode->Park->Place();
 		Say(FString::Printf(TEXT("%s planned - lower the blade and push snow in"), *Mode->Park->Designs.Last().Name()));
 		break;
+	case ETool::Rink:
+	{
+		const FString Why = Mode->Rink->Place();
+		if (!Why.IsEmpty())
+		{
+			Say(Why);
+			break;
+		}
+		SetTool(ETool::None);
+		Say(TEXT("Rink planned - level it with the blade down, then click it to flood"));
+		break;
+	}
 	case ETool::Stake:
 		// The grade starts as the snow lies; stakes are raised and lowered from there.
 		if (!Mode->Park->PlantStake(FVector(P2, F.SurfaceAt(P2.X, P2.Y)))) Say(TEXT("Too close to the last stake"));
@@ -411,6 +436,26 @@ void AGroomer::DoPick(EAct Act)
 			Selected = FPick();
 		}
 	}
+	if (P.Kind == EPick::Rink)
+	{
+		const FRink R = Mode->Rink->Rinks[P.Index];
+		if (Act == EAct::Toggle)
+		{
+			if (Mode->Rink->Flood(P.Index)) Say(TEXT("Water on - it freezes as it runs"));
+			else Say(FString::Printf(TEXT("Only %.0f%% level - it takes %.0f%% to hold the water"), Mode->Rink->Rinks[P.Index].Level * 100, FRink::Enough * 100));
+		}
+		if (Act == EAct::Snow && DropLeft <= 0)
+		{
+			DropAt = R.LowAt;
+			DropLeft = 40;
+			Say(TEXT("40 m³ of snow on its way to the lowest part"));
+		}
+		if (Act == EAct::Remove)
+		{
+			Mode->Rink->Remove(P.Index);
+			Selected = FPick();
+		}
+	}
 	if (P.Kind == EPick::Design)
 	{
 		const FSnowDesign D = Park.Designs[P.Index];
@@ -432,6 +477,7 @@ void AGroomer::DoPick(EAct Act)
 		if (P.Kind == EPick::Groomer) SwitchTo(EVehicle::Groomer);
 		if (P.Kind == EPick::Sled) SwitchTo(EVehicle::Snowmobile, true);
 		if (P.Kind == EPick::Lift) RideLift();
+		if (P.Kind == EPick::Rink) GoSkating(P.Index);
 	}
 }
 
@@ -483,7 +529,7 @@ void AGroomer::MouseInput(float Dt)
 	}
 	const int32 Wheel = PC->WasInputKeyJustPressed(EKeys::MouseScrollUp) - PC->WasInputKeyJustPressed(EKeys::MouseScrollDown);
 	if (!Wheel) return;
-	if (Tool == ETool::Lamp || Tool == ETool::Cannon || Tool == ETool::Jump) ToolTurn += Wheel * 15;
+	if (Tool == ETool::Lamp || Tool == ETool::Cannon || Tool == ETool::Jump || Tool == ETool::Rink) ToolTurn += Wheel * 15;
 	else if (Tool == ETool::Trail || Tool == ETool::Reshape) WidenTrail(Wheel * 2);
 	else if (bFly) FlyHeight = FMath::Clamp(FlyHeight * (Wheel > 0 ? 0.85f : 1.18f), 2.5f, 420.f);
 	else CamDist = FMath::Clamp(CamDist * (Wheel > 0 ? 0.88f : 1.13f), 6.f, 45.f);

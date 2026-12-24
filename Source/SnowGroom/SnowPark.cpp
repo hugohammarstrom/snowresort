@@ -3,6 +3,7 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
 #include "ProceduralMeshComponent.h"
+#include "SnowRink.h"
 #include "SnowTerrain.h"
 
 static constexpr float SideSlope = 0.8f;   // the flanks lie at about the angle snow rests at
@@ -256,6 +257,7 @@ bool ASnowPark::GuideAt(const FVector2D& P, float& Out) const
 {
 	for (int32 I = Designs.Num() - 1; I >= 0; --I) if (Designs[I].HeightAt(P, Out)) return true;
 	for (int32 I = Lines.Num() - 1; I >= 0; --I) if (Lines[I].HeightAt(P, Out)) return true;
+	if (Rinks) for (const FRink& R : *Rinks) if (R.HeightAt(P, Out)) return true;
 	return false;
 }
 
@@ -374,6 +376,20 @@ void ASnowPark::SpreadGrade()
 					Best.Add(S);
 				}
 		}
+	if (Rinks) for (const FRink& R : *Rinks)
+	{
+		if (R.Flood > 0) continue;   // finished: the ice speaks for itself
+		const double Out = R.HalfLength() + R.HalfWidth();
+		for (int32 Y = FMath::CeilToInt32((R.Pos.Y - Out) / C); Y * C <= R.Pos.Y + Out; ++Y)
+			for (int32 X = FMath::CeilToInt32((R.Pos.X - Out) / C); X * C <= R.Pos.X + Out; ++X)
+			{
+				const FVector2D P(X * C, Y * C);
+				const float Off = R.Outside(P);
+				if (Off > 1.5 * C || At.Contains({ X, Y })) continue;
+				At.Add({ X, Y }, Points.Num());
+				Points.Add({ P, R.Z, 1 + Off / R.HalfWidth() });
+			}
+	}
 	for (const TPair<FIntPoint, int32>& K : At)
 	{
 		const int32 *R = At.Find(K.Key + FIntPoint(1, 0)), *U = At.Find(K.Key + FIntPoint(0, 1)), *V = At.Find(K.Key + FIntPoint(1, 1));
@@ -391,7 +407,7 @@ void ASnowPark::DrawGrade()
 	if (!bShow) return;
 	const FSnowField& F = Terrain->Field;
 	constexpr double Near = 45, Far = 120;
-	const FVector Org = Lines[0].Curve.Num() ? Lines[0].Curve[0] : Lines[0].Stakes[0];
+	const FVector Org(Points[0].P, Points[0].Want);
 	static TArray<FVector> V;
 	static TArray<FVector2D> UV;
 	static TArray<int32> Tri, Slot;

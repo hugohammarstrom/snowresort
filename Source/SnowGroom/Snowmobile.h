@@ -21,7 +21,7 @@ public:
 	virtual void PlaceAt(const FVector2D& P, float InYaw);
 	FTransform Frame() const;
 	/** Where a rope is tied on, at the back. */
-	FVector Hitch() const { return Frame().TransformPosition(FVector(-1.55, 0, 0.5)); }
+	virtual FVector Hitch() const { return Frame().TransformPosition(FVector(-1.55, 0, 0.5)); }
 	void Serialize(FArchive& Ar);
 	/** What another player needs to see this machine. Reading aims for it, and Coast gets there smoothly. */
 	void Net(FArchive& Ar);
@@ -45,7 +45,7 @@ public:
 	int32 Jumps = 0, Crashes = 0;
 
 protected:
-	struct FGround { float Height = 0, Along = 0, Across = 0, Pack = 0; };
+	struct FGround { float Height = 0, Along = 0, Across = 0, Pack = 0, Ice = 0; };
 	/** Turns input into speed along and across the heading, and a turn rate. */
 	virtual void Control(float Dt, float Throttle, float Steer, const FGround& G, float& Fwd, float& Side);
 	virtual void Landed(float Impact) {}

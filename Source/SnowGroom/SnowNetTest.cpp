@@ -5,14 +5,17 @@
 #include "EngineSynth.h"
 #include "Groomer.h"
 #include "HAL/FileManager.h"
+#include "Horse.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Serialization/MemoryWriter.h"
+#include "Skater.h"
 #include "Skier.h"
 #include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowPark.h"
 #include "SnowPlayerController.h"
+#include "SnowRink.h"
 #include "SnowScenery.h"
 #include "SnowSky.h"
 #include "SnowTerrain.h"
@@ -25,7 +28,7 @@ struct FNetTest
 {
 	float Clock = 0, Alone = 0, Gap = 0, Blade = 0;
 	int32 Step = 0;
-	bool bHost = false, bLead = false, bThird = false, bRide = false, bSaw = false;
+	bool bHost = false, bLead = false, bThird = false, bRide = false, bRink = false, bSaw = false;
 	const FVector2D OldLamp = Snow::BaseStation + FVector2D(16, 10);
 
 	static void Check(const TCHAR* What, bool bOk) { UE_LOG(LogTemp, Display, TEXT("TEST %s: %s"), What, bOk ? TEXT("OK") : TEXT("FAILED")); }
@@ -45,6 +48,7 @@ struct FNetTest
 		// Round the base, and round wherever anyone has been driving.
 		TArray<FVector2D> Spots = { Snow::BaseStation + FVector2D(0, 25) };
 		for (TActorIterator<AGroomer> It(M.GetWorld()); It; ++It) { Spots.Add(It->Pos); Spots.Add(It->Here()); }
+		for (const FRink& R : M.Rink->Rinks) Spots.Add(R.Pos);
 		TSet<FIntPoint> Done;
 		for (const FVector2D& Spot : Spots)
 			for (int32 J = -120; J <= 120; ++J)
@@ -63,6 +67,7 @@ struct FNetTest
 		for (const FSnowDesign& D : M.Park->Designs) T.Add(FString::Printf(TEXT("design %s %.2f %.2f"), *D.Name(), D.Origin.X, D.Origin.Y));
 		for (const FGradeLine& L : M.Park->Lines) T.Add(FString::Printf(TEXT("line %d %.2f"), L.Stakes.Num(), L.Stakes.Last().Z));
 		for (const FTrail& R : M.Trails->Trails) T.Add(FString::Printf(TEXT("trail %d %.1f %.2f"), R.Path.Num(), R.Plan, R.Path.Last().Y));
+		for (const FRink& R : M.Rink->Rinks) T.Add(FString::Printf(TEXT("rink %.2f %.2f %.3f %d %d"), R.Pos.X, R.Pos.Y, R.Z, R.Size, (int32)R.Stage()));
 		T.Add(FString::Printf(TEXT("weather %d %d %d"), M.Sky->Time, M.Sky->bSnowing, M.Gear->bLampsOn));
 		TArray<uint8> Trees;
 		{
@@ -228,6 +233,134 @@ struct FNetTest
 		if (!bLead && At(239, 38.4f)) FPlatformMisc::RequestExit(false);
 	}
 
+	// --- One rink for both, skates and a horse: nettest.sh rink
+	const FVector2D OldIce = Snow::BaseStation + FVector2D(-5, 46);
+	/** How far the ice is from level, and how much of it is clear. */
+	static bool Flat(const ASnowGameState& M, int32 I)
+	{
+		if (!M.Rink->Rinks.IsValidIndex(I)) return false;
+		const FRink& R = M.Rink->Rinks[I];
+		float Worst = 0, Least = 1;
+		for (float A = -9; A <= 9; A += 0.25f)
+			for (float L = -4; L <= 4; L += 0.25f)
+				if (const FVector2D P = R.ToWorld(A, L); R.Outside(P) < -0.5f)
+				{
+					Worst = FMath::Max(Worst, FMath::Abs(M.Terrain->Field.SurfaceAt(P.X, P.Y) - R.Z));
+					Least = FMath::Min(Least, M.Terrain->Field.IceAt(P.X, P.Y));
+				}
+		UE_LOG(LogTemp, Display, TEXT("NETTEST ice within %.1f mm, at least %.2f clear, stage %d"), Worst * 1000, Least, (int32)R.Stage());
+		return R.Frozen() && Worst < 0.005f && Least > 0.95f;
+	}
+	void Skate(ASnowGameState& M, AGroomer& G, AGroomer& Friend, TFunctionRef<void(FKey, bool)> Press)
+	{
+		using EV = AGroomer::EVehicle;
+		const TCHAR* Who = bLead ? TEXT("host") : TEXT("guest");
+		FSnowField& F = M.Terrain->Field;
+		auto LookAt = [&](const FVector2D& P) { const FVector2D D = P - G.Here(); G.CamYaw = FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) - G.CamFollow; };
+		auto Shot = [&](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Shots") / FString::Printf(TEXT("rink_%s_%s.png"), Name, Who), true, false); };
+		if (Step < 300) { Step = 300; Clock = 0; }
+		if (At(300, 1))
+		{
+			const bool bThere = M.Rink->Rinks.Num() == 1 && M.Rink->Rinks[0].Frozen();
+			Check(TEXT("the ice from before is there, under its snow"), bThere && F.IceAt(OldIce.X, OldIce.Y) < 0.1f && F.IceAt(OldIce.X + 7, OldIce.Y) > 0.95f);
+			if (bLead)
+			{
+				M.Rink->Preview.Pos = Snow::BaseStation + FVector2D(-5, 30);
+				Check(TEXT("the host plans a rink"), M.Rink->Place().IsEmpty());
+			}
+		}
+		if (At(301, 2.5f) && !bLead)
+		{
+			Check(TEXT("the guest sees the plan"), M.Rink->Rinks.Num() == 2 && M.Rink->Rinks[1].Stage() == FRink::EStage::Plan);
+			if (M.Rink->Rinks.Num() != 2) return;
+			const FRink R = M.Rink->Rinks[1];
+			for (int32 Pass = 0; Pass < 2; ++Pass)
+				for (float A = -11; A <= 11; A += 0.25f)
+					for (float L = -6; L <= 6; L += 0.25f)
+					{
+						FSnowTool T;
+						T.Center = R.ToWorld(A, L);
+						T.Fwd = FVector2D(1, 0);
+						T.HalfWidth = T.HalfLength = 0.13f;
+						T.Z = R.Z;
+						if (Pass == 0) F.Shave(T, [](const FVector2D&, float, float) {}, [&](const FVector2D&) { return R.Z; });
+						else if (const float Low = R.Z - F.SurfaceAt(T.Center.X, T.Center.Y); Low > 0.02f) F.Sprinkle(T.Center, 0.3f, Low * 0.06f, 0.95f);
+					}
+			Check(TEXT("and lets the water on"), M.Rink->Flood(1));
+		}
+		if (At(318, 37.5f))
+		{
+			// What lay on the old one stays as snow.
+			Check(TEXT("a rink the guest removes is gone for both"), M.Rink->Rinks.Num() == 1 && F.IceAt(OldIce.X + 7, OldIce.Y) == 0);
+			Dump(M, Who);
+			UE_LOG(LogTemp, Display, TEXT("TEST done"));
+		}
+		if (!bLead && At(319, 39.5f)) FPlatformMisc::RequestExit(false);
+		if (M.Rink->Rinks.Num() != 2) return;
+		FRink& R = M.Rink->Rinks[1];
+		if (At(302, 6)) Check(TEXT("it spreads for both, run by the guest"), R.Stage() == FRink::EStage::Wet && R.bTheirs == bLead);
+		if (At(303, 12.5f))
+		{
+			Check(TEXT("both have the same flat ice"), Flat(M, 1));
+			if (bLead) F.Sprinkle(R.Pos, 2, 1, 0.4f);
+		}
+		if (At(304, 14))
+		{
+			Check(TEXT("snow on it covers it for both"), F.IceAt(R.Pos.X, R.Pos.Y) < 0.1f);
+			FSnowTool T;
+			T.Center = R.Pos;
+			T.Fwd = FVector2D(1, 0);
+			T.HalfWidth = T.HalfLength = 3;
+			T.Z = R.Z - 0.3f;
+			F.Shave(T, [](const FVector2D&, float, float) {});
+		}
+		if (At(305, 17)) Check(TEXT("cleared by both at once, the ice is whole"), Flat(M, 1));
+
+		// The guest skates; the host looks on, then rides out behind a horse.
+		if (At(306, 17.5f))
+		{
+			if (bLead) { G.SwitchTo(EV::Foot); G.MyFeet->PlaceAt(R.ToWorld(1, -9), 90); }
+			else { G.GoSkating(1); Press(EKeys::W, true); Press(EKeys::D, true); }
+		}
+		if (Clock > 18 && Clock < 20) { if (bLead) LookAt(Friend.Here()); Fastest = FMath::Max(Fastest, (bLead ? Friend : G).MySkates->Speed()); }
+		if (At(307, 19.5f)) Shot(TEXT("skates"));
+		if (At(308, 20.2f))
+		{
+			AGroomer& S = bLead ? Friend : G;
+			UE_LOG(LogTemp, Display, TEXT("NETTEST skating up to %.1f m/s, %d scratches"), Fastest, M.Rink->CutCursor);
+			Check(TEXT("the guest is seen skating"), S.Vehicle() == EV::Skates && !S.MySkates->IsHidden() && Fastest > 2 && S.MySkates->OnIce());
+			Check(TEXT("and leaves marks for both"), M.Rink->CutCursor > 10);
+			if (bLead) Check(TEXT("the blades are heard"), S.Heard.Machine == 2 && Listen(S).GetMax() > 0.0005f);
+			Press(EKeys::W, false);
+			Press(EKeys::D, false);
+			if (bLead) { G.SwitchTo(EV::Skis); G.MySkis->PlaceAt(Snow::BaseStation + FVector2D(13, 10), 90); }
+			else G.MySkates->Vel = FVector2D::ZeroVector;
+		}
+		if (At(309, 20.8f) && bLead) Press(EKeys::G, true);
+		if (At(310, 21.1f) && bLead) { Press(EKeys::G, false); Press(EKeys::W, true); }
+		if (!bLead && Clock > 21.5f && Clock < 25) LookAt((Friend.MyHorse->Pos + Friend.MySkis->Pos) / 2);
+		if (At(311, 23.2f)) Shot(TEXT("horse"));
+		if (At(312, 23.5f))
+		{
+			AGroomer& S = bLead ? G : Friend;
+			UE_LOG(LogTemp, Display, TEXT("NETTEST horse at %.1f m/s, %.1f m ahead"), S.MyHorse->Speed(), FVector2D::Distance(S.MyHorse->Pos, S.MySkis->Pos));
+			Check(TEXT("the horse is seen pulling"), S.bRope && !S.MyHorse->IsHidden() && S.MyHorse->Speed() > 4 && FMath::Abs(FVector2D::Distance(S.MyHorse->Pos, S.MySkis->Pos) - 10) < 3);
+			Check(TEXT("which leaves the snowmobile free"), !S.InUse(EV::Snowmobile));
+			Press(EKeys::W, false);
+		}
+		if (At(313, 24.5f) && bLead) G.SwitchTo(EV::Foot);
+		if (At(314, 25.5f)) Check(TEXT("the horse goes home"), (bLead ? G : Friend).MyHorse->IsHidden());
+
+		// Both let the water on at the same moment.
+		if (At(315, 26)) M.Rink->Flood(1);
+		if (At(316, 28)) Check(TEXT("one of them runs it, the host"), R.Stage() == FRink::EStage::Wet && R.bTheirs == !bLead);
+		if (At(317, 36))
+		{
+			Check(TEXT("resurfaced for both"), Flat(M, 1));
+			if (!bLead) M.Rink->Remove(0);
+		}
+	}
+
 	void Run(ASnowGameState& M, float Dt)
 	{
 		static FString Role;
@@ -237,9 +370,10 @@ struct FNetTest
 			bHost = Role == TEXT("host");
 			bLead = bHost || Role == TEXT("lead");              // a guest who plays the host's part, while
 			bThird = FParse::Param(FCommandLine::Get(), TEXT("NetThird"));   // the host only looks on
+			bRink = FParse::Param(FCommandLine::Get(), TEXT("NetRink"));
 			bRide = FParse::Param(FCommandLine::Get(), TEXT("NetRide"));
 		}
-		if ((Alone += Dt) > (bRide ? 150 : 100)) { Check(TEXT("finishes in time"), false); FPlatformMisc::RequestExit(false); Alone = -1e9f; return; }
+		if ((Alone += Dt) > (bRide || bRink ? 150 : 100)) { Check(TEXT("finishes in time"), false); FPlatformMisc::RequestExit(false); Alone = -1e9f; return; }
 		if (!M.Groomer || !M.Groomer->Ready()) return;
 		AGroomer& G = *M.Groomer;
 		APlayerController* PC = Cast<APlayerController>(G.GetController());
@@ -271,6 +405,17 @@ struct FNetTest
 			for (int32 I = 0; I < 200; ++I) F.Deposit(Snow::BaseStation + FVector2D(12, 20 + (I % 10) * 0.3), 0.05f);
 			M.Gear->AddLamp(OldLamp, 45);
 			M.Scenery->Fell(FVector2D(300, -1500), 60, FVector2D(0, 1));
+			if (bRink)
+			{
+				// Ice with snow on it, from before anyone came.
+				M.Rink->Preview.Size = 0;
+				M.Rink->Preview.Pos = OldIce;
+				const FString Why = M.Rink->Place();
+				Check(*(TEXT("a rink from before") + Why), Why.IsEmpty());
+				if (!Why.IsEmpty()) { FPlatformMisc::RequestExit(false); Alone = -1e9f; return; }
+				M.Rink->Finish(0);
+				F.Sprinkle(OldIce, 2, 1, 0.4f);
+			}
 			Check(TEXT("a running game opens to others"), M.Host());
 			UE_LOG(LogTemp, Display, TEXT("NETTEST listening"));
 			++Step;
@@ -289,13 +434,14 @@ struct FNetTest
 			{
 				int32 Left = 0;
 				for (TActorIterator<ASnowmobile> It(M.GetWorld()); It; ++It) ++Left;
-				Check(TEXT("a guest who leaves takes their machines along"), Left == (bThird ? 6 : 3));
+				Check(TEXT("a guest who leaves takes their machines along"), Left == (bThird ? 10 : 5));
 				Step = 100;
 				FPlatformMisc::RequestExit(false);
 			}
 			return;
 		}
 		Clock += Dt;
+		if (bRink) { Skate(M, G, *Friend, Press); return; }
 		if (bRide) { Ride(M, G, *Friend, Dt, Press); return; }
 		// Both drive with the blade down, side by side, then the guest crosses into the host's lane.
 		if (At(bHost ? 1 : 0, 0.5f)) { Step = 10; Press(EKeys::W, true); Press(EKeys::V, true); if (bHost) Press(EKeys::T, true); }

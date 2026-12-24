@@ -3,10 +3,13 @@
 # "nettest.sh title" checks instead what happens when nobody answers.
 # "nettest.sh ride" checks that they can drive each other's machines, ski behind each other, and hear and see each other work.
 # "nettest.sh ride3" is the same between two guests, with the host looking on.
+# "nettest.sh rink" checks a rink that both plan, flood, clear and skate on, and a horse.
 # Extra arguments go to both games, e.g. -PktLag=80 -PktLoss=2. PORT and NAME let several run side by side.
 source "$(dirname "$0")/env.sh"
 MODE=()
 if [ "$1" = ride ]; then MODE=(-NetRide); shift; PORT=${PORT:-7793}; NAME=${NAME:-ride}; fi
+CORDUROY=500
+if [ "$1" = rink ]; then MODE=(-NetRink); CORDUROY=0; shift; PORT=${PORT:-7797}; NAME=${NAME:-rink}; fi
 THIRD=
 if [ "$1" = ride3 ]; then MODE=(-NetRide -NetThird); THIRD=1; shift; PORT=${PORT:-7795}; NAME=${NAME:-ride3}; fi
 PORT=${PORT:-7791}
@@ -35,7 +38,7 @@ fi
 play guest "127.0.0.1:$PORT" & GUEST=$!
 wait $HOST $LEAD $GUEST
 for W in $WHO; do grep -aoE "TEST .*|NET(TEST)? .*|Fatal.*|Assertion.*|Ensure condition.*|Closing a connection.*" "$OUT/$W.log" | sed "s/^/$W: /"; done
-python3 - "$OUT/host.txt" "$OUT/guest.txt" <<'PY'
+python3 - "$OUT/host.txt" "$OUT/guest.txt" "$CORDUROY" <<'PY'
 import sys
 def read(p):
     snow, things = {}, []
@@ -44,14 +47,14 @@ def read(p):
         if f[0] == 'S': snow[f[1], f[2]] = tuple(map(float, f[3:]))
         else: things.append(l.strip())
     return snow, things
-try: (a, ta), (b, tb) = map(read, sys.argv[1:])
+try: (a, ta), (b, tb) = map(read, sys.argv[1:3])
 except OSError as e: sys.exit(f'TEST both games finish: FAILED ({e})')
 both = a.keys() & b.keys()   # each looks round where it sees the machines, to within a cell or two
 d = sorted(abs(a[k][0] - b[k][0]) for k in both)
 g = sum(abs(a[k][1] - b[k][1]) > 0.02 for k in both)
 groomed = sum(a[k][1] > .5 for k in both)
 print(f'snow heights differ by at most {d[-1]*1000:.1f} mm, 99.9% within {d[int(len(d)*.999)]*1000:.1f} mm; corduroy differs in {g} of {len(d)} cells; {groomed} groomed')
-ok = len(both) > 0.95 * len(a) and groomed > 500 and d[-1] < 0.01 and g < len(d) * 0.001
+ok = len(both) > 0.95 * len(a) and groomed >= int(sys.argv[3]) and d[-1] < 0.01 and g < len(d) * 0.001
 print('TEST both have the same snow:', 'OK' if ok else 'FAILED')
 same = ta == tb
 print('TEST both have the same things:', 'OK' if same else 'FAILED')

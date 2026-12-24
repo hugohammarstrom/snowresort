@@ -23,7 +23,9 @@ public:
 	/** Each player has machines of their own. */
 	UPROPERTY() TObjectPtr<class ASnowmobile> MySled;
 	UPROPERTY() TObjectPtr<class ASkier> MySkis;
+	UPROPERTY() TObjectPtr<class AHorse> MyHorse;
 	UPROPERTY() TObjectPtr<class AWalker> MyFeet;
+	UPROPERTY() TObjectPtr<class ASkater> MySkates;
 	// --- Other players. See GroomerNet.cpp
 	UPROPERTY(Replicated) int32 Bay = 0;      // parking space at the base, and the player's number
 	bool bLocal = true;                       // driven here, rather than shown the way someone else drives it
@@ -50,22 +52,23 @@ public:
 	bool bRiding = false;            // off the groomer, on Ride()
 	bool bSkiing = false;            // Ride() is the skis rather than the snowmobile
 	bool bWalking = false;           // Ride() is their own two feet
+	bool bSkating = false;           // Ride() is the skates
 	class ASnowmobile& Ride() const;
 	/** Where the player is, whichever machine they are on. */
 	FVector Here3() const;
 	FVector2D Here() const { return FVector2D(Here3()); }
 	float HereYaw() const;
 	// --- Mouse tools, also called by the HUD's buttons
-	enum class ETool : uint8 { None, Jump, Stake, Trail, Lamp, Cannon, Pile, Remove, Reshape };
-	enum class EPick : uint8 { None, Cannon, Lamp, Stake, Design, Sled, Groomer, Lift };
+	enum class ETool : uint8 { None, Jump, Stake, Trail, Lamp, Cannon, Pile, Remove, Rink, Reshape };
+	enum class EPick : uint8 { None, Cannon, Lamp, Stake, Design, Sled, Groomer, Lift, Rink };
 	enum class EAct : uint8 { Toggle, TurnLeft, TurnRight, Hitch, Raise, Lower, Follow, Snow, Use, Remove };
-	enum class EVehicle { Groomer, Snowmobile, Skis, Foot };
-	EVehicle Vehicle() const { return !bRiding ? EVehicle::Groomer : bWalking ? EVehicle::Foot : bSkiing ? EVehicle::Skis : EVehicle::Snowmobile; }
+	enum class EVehicle { Groomer, Snowmobile, Skis, Foot, Skates };
+	EVehicle Vehicle() const { return !bRiding ? EVehicle::Groomer : bWalking ? EVehicle::Foot : bSkating ? EVehicle::Skates : bSkiing ? EVehicle::Skis : EVehicle::Snowmobile; }
 	/** The machine within reach of someone on foot, or Foot if there is none. It may be a friend's: then Whose says who. */
 	EVehicle Within(AGroomer** Whose = nullptr, bool bEvenTaken = false) const;
 	FString WithinName() const;
 	/** Someone is driving it. */
-	bool InUse(EVehicle Machine) const { return Machine == EVehicle::Groomer ? !bRiding : Vehicle() == EVehicle::Snowmobile || bPartner; }
+	bool InUse(EVehicle Machine) const { return Machine == EVehicle::Groomer ? !bRiding : Vehicle() == EVehicle::Snowmobile; }
 	void GetInOrOut();
 	struct FPick
 	{
@@ -88,16 +91,22 @@ public:
 	void CancelClick();
 	void SwitchTo(EVehicle To, bool bWalk = false);
 	void RideLift();
-	// --- Skijoring: a rope from the snowmobile to the skis. See Skijoring.cpp
+	/** Laces the skates on: where the player stands if that is ice, otherwise on the given rink or the nearest one. */
+	void GoSkating(int32 Rink = INDEX_NONE);
+	/** On foot, on ice. */
+	bool CanLaceUp() const;
+	// --- Skijoring: a rope from the horse, or the snowmobile, to the skis. See Skijoring.cpp
 	bool bRope = false;              // held at both ends
-	bool bPartner = false;           // someone else is out: driving the snowmobile, or on skis behind it
-	bool bOnTrail = false;           // the driver is following a trail
-	float TowPace = 0;               // m/s asked of the driver
+	bool bPartner = false;           // someone else is out: riding the horse, or on skis behind the snowmobile
+	bool bOnTrail = false;           // the horse is following a trail
+	float TowPace = 0;               // m/s asked of the horse
 	void ToggleRope();
 	/** The friend whose snowmobile this skier is holding on to. Theirs to decide; the driver and everyone else hear of it. */
 	TWeakObjectPtr<AGroomer> Tied;
 	/** What G does with the rope right now, for the HUD. */
 	FString RopeHint() const;
+	/** Whatever is at the front end of the rope. */
+	ASnowmobile& Puller() const;
 	// --- Build mode: the view leaves the machine and flies
 	bool bFly = false;
 	void SetFly(bool bOn, bool bForTool = false);
@@ -307,10 +316,12 @@ private:
 	EVehicle LeftRunning = EVehicle::Groomer;   // idling where it was parked
 	float PadHeld = 0;
 	void WalkDemo(float Dt);
+	void RinkDemo(float Dt);
 	void FlyDemo(float Dt);
 	int32 JumpsSeen = 0, CrashesSeen = 0;
 	float SledTop = 0;
 	int32 JumpPass = 0;
+	double RinkNet = 0;
 	float StopFromPole = 0, StakeZ = 0, StakeCmd = 0;
 	bool bPadTest = false, bSawOne = false, bFlowClick = false;
 	int32 FlowWait = 0;
@@ -319,6 +330,7 @@ private:
 	void RutDemo(float Dt);
 	void PlowDemo(float Dt);
 	void InputTest(float Dt);
+	void RinkTest(float Dt);
 	double DemoReal = 0, DemoLast = 0;
 	int32 DemoFrames = 0;
 };

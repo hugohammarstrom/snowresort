@@ -28,6 +28,9 @@ struct FSnowPage
 	float Pack[Num];    // 0..1 compaction
 	float Lat[Num];     // metres across the tiller that laid this cell: drives the corduroy ridges
 	float Odo[Num];     // metres along the track that pressed this cell: drives the cleat pattern
+	// Ice belongs to the rinks, which lay it again after loading; it is not saved with the cells.
+	float Ice[Num];     // 0..1 how much of the cell is ice
+	float IceTop[Num];  // depth at which the ice lies; nothing cuts below it
 };
 
 /** What every player was last told about a page. The difference from the live page is what this machine has done since. */
@@ -41,7 +44,7 @@ struct FSnowShared
 
 struct FSnowSample
 {
-	float Height = 0, Depth = 0, Groom = 0, Track = 0, Lat = 0, Odo = 0;
+	float Height = 0, Depth = 0, Groom = 0, Track = 0, Lat = 0, Odo = 0, Ice = 0;
 };
 
 /** An oriented implement footprint, e.g. the blade's cutting edge. */
@@ -89,6 +92,15 @@ public:
 	void Mill(const FSnowTool& T, TFunctionRef<void(const FVector2D&, float)> Loose);
 	/** The finisher behind it: presses the churned snow into flat corduroy. */
 	void Till(const FSnowTool& T);
+	/** Floods the footprint to T.Z and freezes it, Cover(along, lateral) saying how much of each cell is ice.
+	 *  Under only puts the ice back beneath whatever lies on it. Mark leaves the snow alone altogether: another player is
+	 *  running the water, and what it does to the depth arrives from them. */
+	enum class EFreeze : uint8 { Flood, Under, Mark };
+	void Freeze(const FSnowTool& T, TFunctionRef<float(float, float)> Cover, EFreeze How = EFreeze::Flood);
+	/** Turns ice back into hard snow. */
+	void Thaw(const FSnowTool& T);
+	/** 0..1: clear ice at a point. Snow lying on it counts against it. */
+	float IceAt(double X, double Y) const;
 	/** Slowly buries grooming under new snow. Processes a slice of the pages per call. */
 	void Snowfall(float Metres);
 
@@ -139,6 +151,9 @@ private:
 	FSnowPage& TouchPage(int32 IX, int32 IY, int32& OutIdx);
 	TUniquePtr<FSnowPage> MakePage(FIntPoint Key) const;
 	float NodeHeight(int32 IX, int32 IY) const;
+	static float ClearIce(const FSnowPage& P, int32 N) { return P.Ice[N] <= 0 ? 0.f : P.Ice[N] * (1 - FMath::SmoothStep(0.01f, 0.05f, P.Depth[N] - P.IceTop[N])); }
+	/** What has to stay in a cell whatever digs in it. */
+	static float Least(const FSnowPage& P, int32 N, float Bare) { return P.Ice[N] > 0 ? FMath::Max(Bare, P.IceTop[N]) : Bare; }
 	double CompactedVolume = 0;
 	void MarkDirty(const FBox2D& B)
 	{

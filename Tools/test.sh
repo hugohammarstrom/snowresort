@@ -1,7 +1,19 @@
 #!/bin/bash
 # Presses real keys in a headless game and checks the results, including save and load. Uses its own save file.
+# The rink is tested in a game of its own, at the same time.
 source "$(dirname "$0")/env.sh"
-caffeinate -i "$EDITOR" "$ROOT/SnowGroom.uproject" -game -GroomTest -RenderOffscreen -ResX=1280 -ResY=720 -windowed -ForceRes \
-	-UseFixedTimeStep -FPS=30 -unattended -nocrashreports -nosplash -nosound -stdout > /tmp/sg_test.log 2>&1
-grep -oE "TEST .*|Fatal.*|Assertion.*" /tmp/sg_test.log
-! grep -qE "TEST .*FAILED|Fatal|Assertion" /tmp/sg_test.log && grep -q "TEST done" /tmp/sg_test.log
+run()
+{
+	local log=$1; shift
+	caffeinate -i "$EDITOR" "$ROOT/SnowGroom.uproject" -game -GroomTest -RenderOffscreen -ResX=1280 -ResY=720 -windowed -ForceRes \
+		-UseFixedTimeStep -FPS=30 -unattended -nocrashreports -nosplash -nosound -abslog=$log "$@" > /dev/null 2>&1
+}
+rm -f /tmp/sg_test.log /tmp/sg_test_rink.log
+run /tmp/sg_test.log & run /tmp/sg_test_rink.log -Rink & wait
+ok=0
+for log in /tmp/sg_test.log /tmp/sg_test_rink.log; do
+	grep -oE "TEST .*|Fatal.*|Assertion.*" $log
+	grep -qE "TEST .*FAILED|Fatal|Assertion" $log && ok=1
+	grep -q "TEST done" $log || ok=1
+done
+exit $ok

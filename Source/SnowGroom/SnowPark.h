@@ -5,6 +5,7 @@
 
 class ASnowTerrain;
 class FSnowField;
+struct FRink;
 class UStaticMeshComponent;
 
 enum class EFeature : uint8 { Kicker, Tabletop, Roller, Berm, Count };
@@ -93,8 +94,11 @@ public:
 	void Serialize(FArchive& Ar);
 	void SerializeStakes(FArchive& Ar);
 
-	/** The height map over the lanes: red where snow must go, blue where it is missing, green on grade. */
+	/** The height map over the lanes and planned rinks: red where snow must go, blue where it is missing, green on grade. */
 	bool bGradeMap = true;
+	/** Rinks are levelled with the same guide and the same map. Owned by ASnowRink. */
+	const TArray<FRink>* Rinks = nullptr;
+	void RinksChanged() { bStakesDirty = true; }
 	FVector2D Viewer = FVector2D::ZeroVector;
 	void DrawGrade();
 	int32 High = 0, Low = 0, OnIt = 0;   // points of the map drawn last

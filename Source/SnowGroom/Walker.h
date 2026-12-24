@@ -23,10 +23,11 @@ public:
 
 protected:
 	virtual void NetPose(FArchive& Ar) override;
-
-private:
+	static constexpr float Thigh = 0.42f, Shin = 0.44f, Sole = 0.05f;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Shins;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Arms;
+
+private:
 	float Stride = 0, Amp = 0, Sink = 0;
 	/** Machines are solid, and shaped like machines rather than circles. */
 	void KeepOut(FVector2D& At) const;
