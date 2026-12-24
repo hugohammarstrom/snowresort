@@ -26,6 +26,11 @@ public:
 	/** What another player needs to see this machine. Reading aims for it, and Coast gets there smoothly. */
 	void Net(FArchive& Ar);
 	virtual void Coast(float Dt);
+	uint8 Placed = 0;             // counts the times it was put somewhere, rather than driven there
+	uint16 Kicked = 0;            // counts grains thrown by the track, so others can throw as many
+	void Kick(float Throttle, FSnowGrains& Grains);
+	/** What loose snow bumps into. */
+	struct FGrainMachine Shape() const;
 	UPROPERTY() TObjectPtr<class AGroomer> Rig;   // whose it is
 
 	FVector2D Pos = FVector2D::ZeroVector;

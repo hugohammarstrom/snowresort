@@ -172,6 +172,10 @@ void ASnowSky::Tick(float Dt)
 		Apply();
 		Recapture = FMath::Max(Recapture, 0.01f);
 	}
+	// The first capture can come before there is a sky to capture, above all for a guest, and leaves every shadow black.
+	const float WasUp = Up;
+	Up += Dt;
+	for (const float At : { 0.3f, 2.f }) if (WasUp < At && Up >= At) Recapture = FMath::Max(Recapture, 0.4f);
 	if (Recapture > 0 && (Recapture += Dt) > 0.4f)
 	{
 		SkyLight->RecaptureSky();

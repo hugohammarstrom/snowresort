@@ -1,13 +1,19 @@
 #!/bin/bash
 # Two headless games on this machine, one visiting the other over a real connection. Checks that both end up with the same hill.
 # "nettest.sh title" checks instead what happens when nobody answers.
+# "nettest.sh ride" checks that they can drive each other's machines, ski behind each other, and hear and see each other work.
+# "nettest.sh ride3" is the same between two guests, with the host looking on.
 # Extra arguments go to both games, e.g. -PktLag=80 -PktLoss=2. PORT and NAME let several run side by side.
 source "$(dirname "$0")/env.sh"
+MODE=()
+if [ "$1" = ride ]; then MODE=(-NetRide); shift; PORT=${PORT:-7793}; NAME=${NAME:-ride}; fi
+THIRD=
+if [ "$1" = ride3 ]; then MODE=(-NetRide -NetThird); THIRD=1; shift; PORT=${PORT:-7795}; NAME=${NAME:-ride3}; fi
 PORT=${PORT:-7791}
 NAME=${NAME:-plain}
 OUT="$ROOT/Saved/NetTest/$NAME"
-EXTRA=("$@")
-rm -f "$OUT/host.txt" "$OUT/guest.txt" "$OUT/host.log" "$OUT/guest.log"
+EXTRA=("$@" "${MODE[@]}")
+rm -f "$OUT/host.txt" "$OUT/guest.txt" "$OUT/host.log" "$OUT/guest.log" "$OUT/lead.log"
 mkdir -p "$OUT"
 play() { "$EDITOR" "$ROOT/SnowGroom.uproject" "${@:2}" "${EXTRA[@]}" -NetOut="$NAME" -game -NetTest="$1" -RenderOffscreen -ResX=1280 -ResY=720 -windowed -ForceRes \
 	-unattended -nocrashreports -nosplash -nosound -abslog="$OUT/$1.log" > /dev/null 2>&1; }
@@ -20,9 +26,15 @@ if [ "$1" = title ]; then
 fi
 play host -HostPort="$PORT" & HOST=$!
 for _ in $(seq 90); do grep -q "NETTEST listening" "$OUT/host.log" 2>/dev/null && break; kill -0 $HOST 2>/dev/null || break; sleep 1; done
+WHO="host guest"
+if [ $THIRD ]; then
+	WHO="host lead guest"
+	play lead "127.0.0.1:$PORT" & LEAD=$!
+	for _ in $(seq 60); do grep -q "NET arrived" "$OUT/lead.log" 2>/dev/null && break; kill -0 $LEAD 2>/dev/null || break; sleep 1; done
+fi
 play guest "127.0.0.1:$PORT" & GUEST=$!
-wait $HOST $GUEST
-for W in host guest; do grep -aoE "TEST .*|NET(TEST)? .*|Fatal.*|Assertion.*|Ensure condition.*|Closing a connection.*" "$OUT/$W.log" | sed "s/^/$W: /"; done
+wait $HOST $LEAD $GUEST
+for W in $WHO; do grep -aoE "TEST .*|NET(TEST)? .*|Fatal.*|Assertion.*|Ensure condition.*|Closing a connection.*" "$OUT/$W.log" | sed "s/^/$W: /"; done
 python3 - "$OUT/host.txt" "$OUT/guest.txt" <<'PY'
 import sys
 def read(p):
@@ -47,4 +59,5 @@ if not same: print('\n'.join(['host only: ' + t for t in ta if t not in tb] + ['
 sys.exit(not (ok and same))
 PY
 SAME=$?
-[ $SAME = 0 ] && ! grep -aqE "TEST .*FAILED|Fatal|Assertion" "$OUT/host.log" "$OUT/guest.log" && grep -aq "TEST done" "$OUT/host.log" && grep -aq "TEST done" "$OUT/guest.log"
+[ $SAME = 0 ] || exit 1
+for W in $WHO; do ! grep -aqE "TEST .*FAILED|Fatal|Assertion" "$OUT/$W.log" && grep -aq "TEST done" "$OUT/$W.log" || exit 1; done

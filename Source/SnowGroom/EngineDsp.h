@@ -587,6 +587,7 @@ namespace EngineDsp
 		float Near = 1;              // how loud the machine is from where the player stands
 		int Steps = 0;               // footfalls, a running count
 		float StepHard = 1;          // firmness of the snow under the last
+		float StepNear = 1;          // how loud they are; quieter when the feet are someone else's
 		float Hard = 1;              // how firmly packed the snow under the belts is
 	};
 
@@ -746,7 +747,7 @@ namespace EngineDsp
 			{
 				Step *= 1 - Mix(7.f, 13.f, StepHard) / Rate;
 				StepPh += (60 + 50 * Step) / Rate;
-				Y += Mix(0.15f, 0.22f, StepHard) * Foot.Tick(Step * Step) + Mix(0.12f, 0.05f, StepHard) * Step * Step * Swish + 0.05f * Step * Step * Step * std::sin(Pi2 * StepPh);
+				Y += I.StepNear * (Mix(0.15f, 0.22f, StepHard) * Foot.Tick(Step * Step) + Mix(0.12f, 0.05f, StepHard) * Step * Step * Swish + 0.05f * Step * Step * Step * std::sin(Pi2 * StepPh));
 			}
 
 			ThPh += (150 * Thud + 48) / Rate;

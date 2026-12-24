@@ -2,6 +2,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "EngineSynth.h"
 #include "Groomer.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -18,19 +19,20 @@
 #include "Snowmobile.h"
 #include "TrailNetwork.h"
 #include "UnrealClient.h"
+#include "Walker.h"
 
 struct FNetTest
 {
 	float Clock = 0, Alone = 0, Gap = 0, Blade = 0;
 	int32 Step = 0;
-	bool bHost = false, bSaw = false;
+	bool bHost = false, bLead = false, bThird = false, bRide = false, bSaw = false;
 	const FVector2D OldLamp = Snow::BaseStation + FVector2D(16, 10);
 
 	static void Check(const TCHAR* What, bool bOk) { UE_LOG(LogTemp, Display, TEXT("TEST %s: %s"), What, bOk ? TEXT("OK") : TEXT("FAILED")); }
 	bool At(int32 S, float T) { return Step == S && Clock >= T && ++Step; }
 	static AGroomer* Other(ASnowGameState& M)
 	{
-		for (TActorIterator<AGroomer> It(M.GetWorld()); It; ++It) if (*It != M.Groomer && It->bPosed) return *It;
+		for (TActorIterator<AGroomer> It(M.GetWorld()); It; ++It) if (*It != M.Groomer && It->bPosed && (It->Bay || !FParse::Param(FCommandLine::Get(), TEXT("NetThird")))) return *It;
 		return nullptr;
 	}
 	static int32 LampAt(ASnowGameState& M, const FVector2D& P) { return M.Gear->Lamps.IndexOfByPredicate([&](const FSlopeLamp& L) { return FVector2D::Distance(FVector2D(L.Pos), P) < 0.5; }); }
@@ -75,6 +77,157 @@ struct FNetTest
 		FFileHelper::SaveStringToFile(Out, *(FPaths::ProjectSavedDir() / TEXT("NetTest") / Name / Who + TEXT(".txt")));
 	}
 
+	/** Plays a second of what this player hears of a friend. Loudness in the left and right ear. */
+	static FVector2f Listen(const AGroomer& Friend, const FSoundPlace* Place = nullptr)
+	{
+		UEngineSynth* S = NewObject<UEngineSynth>();
+		int32 Rate = 48000;
+		S->Init(Rate);
+		S->Send(Friend.Heard, Place ? *Place : Friend.Synth->SharedAt);
+		TArray<float> Out;
+		Out.SetNumZeroed(Rate * 2);
+		const double T0 = FPlatformTime::Seconds();
+		for (int32 I = 0; I < Out.Num(); I += 960) S->OnGenerateAudio(&Out[I], 960);
+		const double Ms = (FPlatformTime::Seconds() - T0) * 1000;
+		FVector2f Sum(0, 0);
+		for (int32 I = Rate; I < Out.Num(); I += 2) Sum += FVector2f(Out[I] * Out[I], Out[I + 1] * Out[I + 1]);
+		Sum = FVector2f(FMath::Sqrt(Sum.X / (Rate / 2)), FMath::Sqrt(Sum.Y / (Rate / 2)));
+		UE_LOG(LogTemp, Display, TEXT("NETTEST heard machine %d at rpm %.2f load %.2f: volume %.2f pan %.2f, level %.3f left %.3f right, %.1f ms a second"), Friend.Heard.Machine, Friend.Heard.Rpm, Friend.Heard.Load,
+			S->SharedAt.Volume, S->SharedAt.Pan, Sum.X, Sum.Y, Ms);
+		return Sum;
+	}
+
+	// --- Sharing machines and a rope: nettest.sh ride
+	FVector2D CatWas = FVector2D::ZeroVector, MineWas = FVector2D::ZeroVector, SledWas = FVector2D::ZeroVector;
+	float Shown = 0, Real = 0, Apart = 0, Close = 1e9f, Fastest = 0;
+	int32 Frames = 0, MostGrains = 0, Off = 0;
+	void Ride(ASnowGameState& M, AGroomer& G, AGroomer& Friend, float Dt, TFunctionRef<void(FKey, bool)> Press)
+	{
+		using EV = AGroomer::EVehicle;
+		const TCHAR* Who = bLead ? TEXT("host") : TEXT("guest");
+		auto Tap = [&](FKey K, int32 S, float T) { if (At(S, T)) Press(K, true); if (At(S + 1, T + 0.2f)) Press(K, false); };
+		auto Shot = [&](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Shots") / FString::Printf(TEXT("ride_%s_%s.png"), Name, Who), true, false); };
+		auto LookAt = [&](const FVector2D& P) { const FVector2D D = P - G.Here(); G.CamYaw = FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) - G.CamFollow; };
+		if (Step < 200) { Step = 200; Clock = 0; }
+
+		// The guest walks over and takes the host's groomer.
+		if (At(200, 0.5f)) { CatWas = bLead ? G.Pos : Friend.Pos; MineWas = bLead ? Friend.Pos : G.Pos; G.SwitchTo(EV::Foot); }
+		if (At(201, 1.5f) && !bLead)
+		{
+			G.MyFeet->PlaceAt(Friend.Pos + FVector2D(3.3, 0.5), 90);
+			Check(TEXT("a friend's empty groomer is within reach"), G.WithinName() == Friend.PlayerName() + TEXT("'s groomer"));
+		}
+		if (!bLead) Tap(EKeys::F, 202, 2);
+		else if (Step == 202) Step = 204;
+		if (At(204, 3.5f))
+		{
+			Check(TEXT("the guest drives the host's groomer"), (bLead ? Friend : G).Vehicle() == EV::Groomer && FVector2D::Distance((bLead ? Friend : G).Pos, CatWas) < 0.5);
+			Check(TEXT("and the host has the guest's"), FVector2D::Distance((bLead ? G : Friend).Pos, MineWas) < 0.5);
+			if (bLead) G.MyFeet->PlaceAt(Friend.Pos + FVector2D(3.3, 0.5), 90);
+		}
+		if (bLead) Tap(EKeys::F, 205, 3.7f);
+		else if (Step == 205) Step = 207;
+		if (At(207, 4.5f))
+		{
+			if (bLead) Check(TEXT("nobody gets into a groomer that is being driven"), G.bWalking && G.Toast == Friend.PlayerName() + TEXT(" is driving that one"));
+			else for (const FKey K : { EKeys::W, EKeys::V, EKeys::T }) Press(K, true);
+		}
+		if (At(208, 5.5f) && !bLead) { Press(EKeys::V, false); Press(EKeys::T, false); Press(EKeys::X, true); }
+		if (At(209, 5.8f)) Press(EKeys::X, false);
+		if (Clock > 7 && Clock < 11)
+		{
+			// Alongside, to see and hear it.
+			if (bLead) { G.MyFeet->Pos = Friend.Pos + FVector2D(9, 9); LookAt(Friend.Pos + FVector2D(0, 3)); }
+			else G.CamYaw = 150;
+			++Frames;
+			Shown += Friend.Grains.BladeLoad();
+			Real += Friend.Load;
+			for (int32 B = 0; B < FSnowGrains::Bins; ++B) Off += FMath::Abs(Friend.Grains.Ahead[B] - Friend.Grains.Want[B]);
+			MostGrains = FMath::Max(MostGrains, Friend.Grains.Num());
+		}
+		if (At(210, 10)) Shot(TEXT("blade"));
+		if (At(211, 10.8f) && bLead)
+		{
+			UE_LOG(LogTemp, Display, TEXT("NETTEST their blade shows %.2f m3 of %.2f, %d grains at most, each part of it %.1f grains off; %.2f ms a frame"), Shown / Frames, Real / Frames, MostGrains, float(Off) / Frames / FSnowGrains::Bins, Friend.SnowMs);
+			Check(TEXT("their snow is loose grains"), MostGrains > 200);
+			Check(TEXT("as much of it as they have"), FMath::Abs(Shown - Real) < 0.12f * Real);
+			Check(TEXT("their diesel is heard working"), Friend.Heard.Machine == 0 && Friend.Heard.Rpm > 0.3f && Friend.Heard.Drum > 0.5f);
+			const FVector2f Near = Listen(Friend);
+			const FSoundPlace Gone{ 0, 0, 1 }, Left{ 0.5f, -1, 1 };
+			const FVector2f Side = Listen(Friend, &Left);
+			Check(TEXT("loud beside it, silent far away, and from its own side"), Near.GetMax() > 0.02f && Listen(Friend, &Gone).GetMax() == 0 && Side.X > 1.5f * Side.Y);
+		}
+		if (At(212, 11.5f)) { Press(EKeys::W, false); G.SwitchTo(EV::Foot); }
+
+		// The guest on skis behind the host's snowmobile.
+		if (At(213, 12) && bLead)
+		{
+			G.SwitchTo(EV::Snowmobile);
+			G.MySled->PlaceAt(Snow::BaseStation + FVector2D(30, 10), 90);
+		}
+		if (At(214, 13) && !bLead)
+		{
+			G.SwitchTo(EV::Skis);
+			G.MySkis->PlaceAt(Friend.MySled->Pos - FVector2D(0, 8), 90);
+			Check(TEXT("a friend's snowmobile is offered before a made up driver"), G.RopeHint() == TEXT("hold on to ") + Friend.PlayerName());
+		}
+		if (!bLead) Tap(EKeys::G, 215, 13.5f);
+		else if (Step == 215) Step = 217;
+		if (At(217, 14.5f) && bLead) { Check(TEXT("the host hears of someone on the rope"), G.Pulls(Friend) && G.RopeHint() == TEXT("let go")); Press(EKeys::W, true); }
+		if (Clock > 17 && Clock < 20.5f)
+		{
+			const float D = FVector2D::Distance((bLead ? G : Friend).MySled->Pos, (bLead ? Friend : G).MySkis->Pos);
+			Apart = FMath::Max(Apart, D);
+			Close = FMath::Min(Close, D);
+			Fastest = FMath::Max(Fastest, (bLead ? Friend : G).MySkis->Speed());
+		}
+		if (At(218, 17.5f) && bLead) Press(EKeys::D, true);
+		if (At(219, 18.2f) && bLead) Press(EKeys::D, false);
+		if (Clock > 18.5f && Clock < 20) G.CamYaw = bLead ? 150 : 40;
+		if (At(220, 19.5f)) Shot(TEXT("rope"));
+		if (At(221, 20.5f))
+		{
+			UE_LOG(LogTemp, Display, TEXT("NETTEST rope %.1f to %.1f m, skier up to %.1f m/s"), Close, Apart, Fastest);
+			Check(TEXT("a player on skis is pulled by another's snowmobile"), (bLead ? Friend : G).Tied.Get() == (bLead ? &G : &Friend) && Fastest > 12);
+			Check(TEXT("and stays at the end of the rope"), Apart < 13.5f && Close > 5);
+		}
+		if (bLead) Tap(EKeys::G, 222, 21);
+		else if (Step == 222) Step = 224;
+		if (At(224, 22))
+		{
+			Check(TEXT("the driver can let the rope go"), !(bLead ? Friend : G).Tied.IsValid());
+			Press(EKeys::W, false);
+			Press(EKeys::S, true);
+		}
+		if (At(225, 25)) { Press(EKeys::S, false); G.CamYaw = 0; if (bLead) G.MySled->Vel = FVector2D::ZeroVector; }
+		if (At(226, 25.5f) && !bLead) G.MySkis->PlaceAt(Friend.MySled->Pos - FVector2D(FRotator(0, Friend.MySled->Yaw, 0).Vector()) * 7, Friend.MySled->Yaw);
+		if (bLead) Tap(EKeys::G, 227, 26.2f);
+		else if (Step == 227) Step = 229;
+		if (At(229, 27.2f)) { Check(TEXT("or throw it to someone on skis"), (bLead ? Friend : G).Tied.Get() == (bLead ? &G : &Friend)); }
+		if (At(230, 28) && bLead) G.SwitchTo(EV::Foot);
+		if (At(231, 28.8f)) { Check(TEXT("the rope drops when the driver gets off"), !(bLead ? Friend : G).Tied.IsValid()); SledWas = (bLead ? G : Friend).MySled->Pos; }
+
+		// And the snowmobile changes hands as well.
+		if (At(232, 29) && !bLead) { G.SwitchTo(EV::Foot); G.MyFeet->PlaceAt(Friend.MySled->Pos + FVector2D(1.2, 0), 90); }
+		if (!bLead) Tap(EKeys::F, 233, 29.4f);
+		else if (Step == 233) Step = 235;
+		if (At(235, 30.4f))
+		{
+			AGroomer& Driver = bLead ? Friend : G;
+			Check(TEXT("the guest is on the host's snowmobile"), Driver.Vehicle() == EV::Snowmobile && FVector2D::Distance(Driver.MySled->Pos, SledWas) < 0.6);
+			Check(TEXT("which left the host's hands"), !(bLead ? G : Friend).MySled->bOut);
+			if (!bLead) Press(EKeys::W, true);
+		}
+		if (At(236, 31.9f) && bLead) { Check(TEXT("a two-stroke is heard now"), Friend.Heard.Machine == 1 && Friend.Heard.Rpm > 0.2f && Listen(Friend).GetMax() > 0.002f); }
+		if (At(237, 32.4f)) { Press(EKeys::W, false); G.SwitchTo(EV::Foot); }
+		if (At(238, 36.4f))
+		{
+			Dump(M, Who);
+			UE_LOG(LogTemp, Display, TEXT("TEST done"));
+		}
+		if (!bLead && At(239, 38.4f)) FPlatformMisc::RequestExit(false);
+	}
+
 	void Run(ASnowGameState& M, float Dt)
 	{
 		static FString Role;
@@ -82,8 +235,11 @@ struct FNetTest
 		{
 			FParse::Value(FCommandLine::Get(), TEXT("NetTest="), Role);
 			bHost = Role == TEXT("host");
+			bLead = bHost || Role == TEXT("lead");              // a guest who plays the host's part, while
+			bThird = FParse::Param(FCommandLine::Get(), TEXT("NetThird"));   // the host only looks on
+			bRide = FParse::Param(FCommandLine::Get(), TEXT("NetRide"));
 		}
-		if ((Alone += Dt) > 100) { Check(TEXT("finishes in time"), false); FPlatformMisc::RequestExit(false); Alone = -1e9f; return; }
+		if ((Alone += Dt) > (bRide ? 150 : 100)) { Check(TEXT("finishes in time"), false); FPlatformMisc::RequestExit(false); Alone = -1e9f; return; }
 		if (!M.Groomer || !M.Groomer->Ready()) return;
 		AGroomer& G = *M.Groomer;
 		APlayerController* PC = Cast<APlayerController>(G.GetController());
@@ -119,20 +275,28 @@ struct FNetTest
 			UE_LOG(LogTemp, Display, TEXT("NETTEST listening"));
 			++Step;
 		}
+		if (bHost && bThird)
+		{
+			int32 Here = M.Players();
+			bSaw |= Here == 3;
+			if (bSaw && Here == 1) { UE_LOG(LogTemp, Display, TEXT("TEST done")); FPlatformMisc::RequestExit(false); bSaw = false; }
+			return;
+		}
 		AGroomer* Friend = Other(M);
 		if (!Friend)
 		{
-			if (bHost && Step >= 19)
+			if (bLead && Step >= 19 && Step != 100)
 			{
 				int32 Left = 0;
 				for (TActorIterator<ASnowmobile> It(M.GetWorld()); It; ++It) ++Left;
-				Check(TEXT("a guest who leaves takes their machines along"), Left == 3);
+				Check(TEXT("a guest who leaves takes their machines along"), Left == (bThird ? 6 : 3));
 				Step = 100;
 				FPlatformMisc::RequestExit(false);
 			}
 			return;
 		}
 		Clock += Dt;
+		if (bRide) { Ride(M, G, *Friend, Dt, Press); return; }
 		// Both drive with the blade down, side by side, then the guest crosses into the host's lane.
 		if (At(bHost ? 1 : 0, 0.5f)) { Step = 10; Press(EKeys::W, true); Press(EKeys::V, true); if (bHost) Press(EKeys::T, true); }
 		if (At(10, 1.6f)) { Press(EKeys::V, false); Press(EKeys::X, true); }

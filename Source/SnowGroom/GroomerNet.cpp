@@ -1,6 +1,8 @@
 // Players seeing each other. Everyone drives their own machines and describes them twenty times a second; the others
 // carry on along the last known course and ease into each new description.
+#include "Camera/CameraComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "EngineSynth.h"
 #include "EngineUtils.h"
 #include "Groomer.h"
 #include "Net/UnrealNetwork.h"
@@ -8,6 +10,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Skier.h"
 #include "SnowGameState.h"
+#include "SnowGear.h"
 #include "SnowTerrain.h"
 #include "Snowmobile.h"
 #include "Walker.h"
@@ -30,14 +33,21 @@ void AGroomer::EndPlay(const EEndPlayReason::Type Reason)
 
 FVector2D AGroomer::Home() const { return Snow::BaseStation + FVector2D(4 - 8 * Bay, 0); }
 
-/** Everything about the machines that can be seen, in either direction. */
+/** What can be heard of a machine. Wind, distance and lamps are for each listener to work out. */
+static float EngineDsp::FInputs::* const Sounds[] = {
+	&EngineDsp::FInputs::Rpm, &EngineDsp::FInputs::Load, &EngineDsp::FInputs::Speed, &EngineDsp::FInputs::TrackL, &EngineDsp::FInputs::TrackR, &EngineDsp::FInputs::Drive,
+	&EngineDsp::FInputs::Flow, &EngineDsp::FInputs::Pressure, &EngineDsp::FInputs::Relief, &EngineDsp::FInputs::Drum, &EngineDsp::FInputs::DrumLoad,
+	&EngineDsp::FInputs::Cut, &EngineDsp::FInputs::Push, &EngineDsp::FInputs::Skis, &EngineDsp::FInputs::Hard, &EngineDsp::FInputs::StepHard };
+
+/** Everything about the machines that can be seen or heard, in either direction. */
 bool AGroomer::NetPose(FArchive& Ar)
 {
 	uint32 Count = PoseCount;
 	uint8 On = (uint8)Vehicle();
 	uint16 Is = bTiller | bLights << 1 | bWinch << 2 | bRope << 3 | bPartner << 4;
+	uint8 Hold = Tied.IsValid() ? Tied->Bay + 1 : 0;
 	FVector3f U(Up);
-	Ar << Count << On << Is << Pos << Z << U << Yaw << Speed << YawRate << BladeLift << BladeTilt << BladeAngle << TillerYaw << Load;
+	Ar << Count << On << Is << Hold << Placed << Pos << Z << U << Yaw << Speed << YawRate << BladeLift << BladeTilt << BladeAngle << TillerYaw << Load;
 	if (Ar.IsLoading())
 	{
 		if (Ar.IsError() || On > (uint8)EVehicle::Foot || (bPosed && int32(Count - PoseCount) <= 0)) return false;   // overtaken by a newer one
@@ -51,11 +61,50 @@ bool AGroomer::NetPose(FArchive& Ar)
 		bRope = Is & 8;
 		bPartner = Is & 16;
 		Up = FVector(U).GetSafeNormal(1e-6, FVector::UpVector);
+		AGroomer* Was = Tied.Get();
+		Tied = nullptr;
+		if (Hold && bSkiing)
+			for (TActorIterator<AGroomer> It(GetWorld()); It; ++It) if (*It != this && It->Mode && It->Bay == Hold - 1) Tied = *It;
+		if (AGroomer* Me = Mode->Groomer; Me && Tied.Get() != Was)
+		{
+			if (Tied.Get() == Me) Me->Say(PlayerName() + TEXT(" is on your rope - G lets it go"));
+			else if (Was == Me && Me->Vehicle() == EVehicle::Snowmobile) Me->Say(PlayerName() + TEXT(" is off the rope"));
+		}
 	}
+	if (Hold) Ar << Tug;
+	if (!Hold || !(Tug >= 0 && Tug <= 45)) Tug = 0;
 	if (bWinch) Ar << WinchAnchor;
 	MySled->Net(Ar);
 	if (bSkiing || bPartner) MySkis->Net(Ar);
 	if (bWalking) MyFeet->Net(Ar);
+
+	// Loose snow: how much is heaped along the blade, and how much was thrown since the last time.
+	Ar << Flung << Churned;
+	if (!bRiding)
+		for (int32 B = 0; B < FSnowGrains::Bins; ++B)
+		{
+			uint8 N = FMath::Min(255, Grains.Ahead[B]);
+			Ar << N;
+			if (Ar.IsLoading()) Grains.Want[B] = N;
+		}
+
+	EngineDsp::FInputs& H = Ar.IsLoading() ? Told : Heard;
+	uint8 Machine = H.Machine, Valves = H.Valves, Steps = H.Steps, Left = (uint8)LeftRunning;
+	Ar << Machine << Valves << Steps << Left;
+	for (float EngineDsp::FInputs::* const S : Sounds)
+	{
+		FFloat16 V = H.*S;
+		Ar << V;
+		if (Ar.IsLoading()) H.*S = FMath::IsFinite(V.GetFloat()) ? FMath::Clamp(V.GetFloat(), -60.f, 60.f) : 0;
+	}
+	if (Ar.IsLoading())
+	{
+		H.Machine = FMath::Min<uint8>(Machine, 2);
+		H.Valves = Valves;
+		H.Steps = Steps;
+		H.Rpm = FMath::Clamp(H.Rpm, 0.f, 1.2f);
+		H.Load = FMath::Clamp(H.Load, 0.f, 1.2f);
+	}
 	return !Ar.IsError();
 }
 
@@ -85,19 +134,22 @@ void AGroomer::OthersPose_Implementation(const TArray<uint8>& Bytes)
 void AGroomer::TakePose(const TArray<uint8>& Bytes)
 {
 	const FVector2D P0 = Pos;
+	const FVector Up0 = Up, Blade0(BladeLift, BladeTilt, BladeAngle);
 	const float Z0 = Z, Yaw0 = Yaw, Tiller0 = TillerYaw;
-	const FVector Up0 = Up;
-	FMemoryReader Ar(Bytes);
-	if (!NetPose(Ar))
+	const uint8 Placed0 = Placed;
+	auto Back = [&]
 	{
 		Pos = P0; Z = Z0; Yaw = Yaw0; TillerYaw = Tiller0; Up = Up0;
-		return;
-	}
+		BladeLift = Blade0.X; BladeTilt = Blade0.Y; BladeAngle = Blade0.Z;
+	};
+	FMemoryReader Ar(Bytes);
+	if (!NetPose(Ar)) { Back(); return; }
 	auto Sane = [](const FVector2D& P) { return FMath::Abs(P.X) <= Snow::WorldHalf && FMath::Abs(P.Y) <= Snow::WorldHalf; };
-	if (!Sane(Pos) || !(FMath::Abs(Z) < 10000) || !FMath::IsFinite(Yaw) || !FMath::IsFinite(TillerYaw) || !(FMath::Abs(Speed) < 100) || !FMath::IsFinite(YawRate) || !(FMath::Abs(Load) < 100)
-		|| !Sane(MySled->Pos) || !Sane(MySkis->Pos) || !Sane(MyFeet->Pos))
+	if (!Sane(Pos) || !(FMath::Abs(Z) < 10000) || !FMath::IsFinite(Yaw) || !FMath::IsFinite(TillerYaw) || !(FMath::Abs(Speed) < 100) || !(FMath::Abs(YawRate) < 100) || !(FMath::Abs(Load) < 100)
+		|| !(FMath::Abs(BladeLift) < 3) || !(FMath::Abs(BladeTilt) < 2) || !(FMath::Abs(BladeAngle) < 90) || !Sane(MySled->Pos) || !Sane(MySkis->Pos) || !Sane(MyFeet->Pos))
 	{
-		Pos = P0; Z = Z0; Yaw = Yaw0; TillerYaw = Tiller0; Up = Up0; Speed = YawRate = Load = 0;
+		Back();
+		Speed = YawRate = Load = 0;
 		return;
 	}
 	AimPos = Pos;
@@ -105,10 +157,10 @@ void AGroomer::TakePose(const TArray<uint8>& Bytes)
 	AimYaw = Yaw;
 	AimTiller = TillerYaw;
 	AimUp = Up;
-	const bool bJump = !bPosed || FVector2D::Distance(P0, Pos) > 15;
+	AimBlade = FVector(BladeLift, BladeTilt, BladeAngle);
+	const bool bJump = !bPosed || Placed != Placed0 || FVector2D::Distance(P0, Pos) > 15;
 	bPosed = true;
-	if (bJump) return;
-	Pos = P0; Z = Z0; Yaw = Yaw0; TillerYaw = Tiller0; Up = Up0;
+	if (!bJump) Back();
 }
 
 void AGroomer::Follow(float Dt)
@@ -130,6 +182,9 @@ void AGroomer::Follow(float Dt)
 	Yaw = FRotator::NormalizeAxis(Yaw + FMath::FindDeltaAngleDegrees(Yaw, AimYaw) * K);
 	TillerYaw = FRotator::NormalizeAxis(TillerYaw + FMath::FindDeltaAngleDegrees(TillerYaw, AimTiller) * K);
 	Up = FMath::Lerp(Up, AimUp, K).GetSafeNormal(1e-6, FVector::UpVector);
+	BladeLift += (AimBlade.X - BladeLift) * K;
+	BladeTilt += (AimBlade.Y - BladeTilt) * K;
+	BladeAngle += (AimBlade.Z - BladeAngle) * K;
 	if (Vehicle() == EVehicle::Snowmobile || (bSkiing && bPartner)) MySled->Coast(Dt);
 	if (bSkiing || bPartner) MySkis->Coast(Dt);
 	if (bWalking) MyFeet->Coast(Dt);
@@ -137,7 +192,7 @@ void AGroomer::Follow(float Dt)
 	// Dust, where their own screen has it.
 	const FTransform X = Frame();
 	const FVector Fwd = X.GetUnitAxis(EAxis::X), Right = X.GetUnitAxis(EAxis::Y);
-	const bool bTilling = !bRiding && bTiller && Speed > 0.1f && TillerDrop > 0.9f;
+	const bool bTilling = !bRiding && Tilling();
 	PuffDebt = FMath::Min(3.f, PuffDebt + Dt * ((bTilling ? 22.f : 0.f) + (!bRiding && Speed > 0.1f ? FMath::Min(18.f, Load * 8) : 0.f)));
 	for (; PuffDebt > 1; PuffDebt -= 1)
 	{
@@ -149,26 +204,31 @@ void AGroomer::Follow(float Dt)
 		Spray(FVector(Ride().Pos - Toward(Ride().Yaw) * (bSkiing ? 0.5 : 1.35), Ride().Z + 0.1), FVector(Ride().Vel * 0.3, FMath::FRandRange(0.8, 2.4)), bSkiing ? 0.13f : 0.2f);
 }
 
-/** Their loose grains are not sent, only how much snow is on the blade: heap that much up in front of it. */
-void AGroomer::ShowLoad()
+/** Their machine, from where the player stands: fainter, duller and to one side. */
+void AGroomer::Overhear(float Dt)
 {
-	const int32 Want = bRiding ? 0 : FMath::Clamp(FMath::RoundToInt32(Load / FSnowGrains::Volume), 0, FMath::Min(FSnowGrains::BladeMax, GrainXf.Num()));
-	const int32 Touched = FMath::Max(Want, GrainsShown);
-	GrainsShown = Want;
-	if (!Touched) return;
-	const FTransform X = Frame();
-	const float High = FMath::Clamp(FMath::Sqrt(Load * 0.3f), 0.15f, 1.3f);
-	const FQuat Turn = FRotator(0, BladeAngle, 0).Quaternion();
-	for (int32 I = 0; I < Want; ++I)
-	{
-		// Fixed places in the heap, so it swells and shrinks rather than flickers.
-		FRandomStream R(I * 7919 + 13);
-		const float Up01 = 1 - FMath::Sqrt(R.FRand());
-		FVector P = X.TransformPosition(FVector(3.35, 0, 0) + Turn.RotateVector(FVector(0.15 + R.FRand() * High * 1.5f * (1 - Up01), R.FRandRange(-2.8, 2.8), 0)));
-		P.Z = Mode->Terrain->Field.SurfaceAt(P.X, P.Y) + High * Up01 + 0.03;
-		GrainXf[I] = FTransform(FRotator(R.FRandRange(0, 360), R.FRandRange(0, 360), 0), P * 100, FVector(R.FRandRange(0.8f, 1.25f)));
-	}
-	GrainMesh->BatchUpdateInstancesTransforms(0, TArrayView<const FTransform>(GrainXf.GetData(), Touched), true, true, true);
+	const AGroomer* Me = Mode->Groomer;
+	EngineDsp::FInputs& H = Heard;
+	if (!Me || !Me->Mode || !bPosed) return;
+	// Twenty reports a second would be heard as steps, so ease from one to the next.
+	const float K = 1 - FMath::Exp(-18 * Dt);
+	for (float EngineDsp::FInputs::* const S : Sounds) H.*S += (Told.*S - H.*S) * K;
+	H.Machine = Told.Machine;
+	H.Valves = Told.Valves;
+	H.Steps = Told.Steps;
+	const FVector E = Me->Ear(), Feet = Here3(), Engine = H.Machine == 0 ? FVector(Pos, Z) : H.Machine == 1 ? FVector(MySled->Pos, MySled->Z) : Feet;
+	auto Loud = [&](const FVector& At, float Reach, float Half) { const float D = FVector::Distance(E, At); return FMath::Square(FMath::Clamp(1 - D / Reach, 0.f, 1.f)) / (1 + D / Half); };
+	const float ByEngine = H.Machine == 2 ? 0 : 0.8f * Loud(Engine, 260, 14), ByFeet = 0.8f * Loud(Feet, 60, 5);
+	FSoundPlace At;
+	At.Volume = FMath::Max(ByEngine, ByFeet);
+	H.Near = ByEngine / FMath::Max(1e-6f, At.Volume);
+	H.StepNear = ByFeet / FMath::Max(1e-6f, At.Volume);
+	H.Skis = Told.Skis * H.StepNear;
+	const FVector To = (ByEngine >= ByFeet ? Engine : Feet) - E;
+	// Beside the player it is all round them; further off it has a side.
+	At.Pan = FVector::DotProduct(To, Me->Camera->GetRightVector()) / FMath::Max(12.0, To.Size());
+	At.Clear = FMath::Clamp(1.1f / (1 + (float)To.Size() / 60), 0.2f, 1.f);
+	Synth->Send(H, At);
 }
 
 /** Other players' machines are solid. Everyone gives way on their own screen, the lighter one to the heavier. */
@@ -226,4 +286,144 @@ void AGroomer::TrailGone(int32 Index)
 	if (Tool == ETool::Reshape) SetTool(ETool::None);
 	EditIndex = INDEX_NONE;
 	Say(TEXT("Someone removed that trail"));
+}
+
+// --- Getting into each other's machines
+
+FString AGroomer::WithinName() const
+{
+	AGroomer* Whose = nullptr;
+	const FString What = Within(&Whose) == EVehicle::Groomer ? TEXT("groomer") : TEXT("snowmobile");
+	return Whose && Whose != this ? Whose->PlayerName() + TEXT("'s ") + What : What;
+}
+
+bool AGroomer::FMachine::Serialize(FArchive& Ar)
+{
+	Ar << Pos << Up << Z << Yaw << TillerYaw << Lift << Cmd << Tilt << Angle << Range << bTiller << bOut << Cannon;
+	auto Within = [](double V, double Most) { return FMath::Abs(V) <= Most; };   // false for NaN as well
+	return !Ar.IsError() && Within(Pos.X, Snow::WorldHalf) && Within(Pos.Y, Snow::WorldHalf) && Within(Z, 10000) && Within(Yaw, 1000) && Within(TillerYaw, 1000)
+		&& Within(Lift, 2) && Within(Cmd, 2) && Within(Tilt, 1) && Within(Angle, 90) && Up.IsNormalized() && Up.Z > 0;
+}
+
+AGroomer::FMachine AGroomer::Parked(EVehicle Machine) const
+{
+	FMachine M;
+	if (Machine == EVehicle::Snowmobile)
+	{
+		const FTransform X = MySled->Frame();
+		M.Pos = MySled->Pos; M.Z = MySled->Z; M.Yaw = MySled->Yaw; M.Up = X.GetUnitAxis(EAxis::Z); M.bOut = MySled->bOut;
+		return M;
+	}
+	M.Pos = Pos; M.Z = Z; M.Yaw = Yaw; M.Up = Up; M.TillerYaw = TillerYaw;
+	M.Lift = BladeLift; M.Cmd = BladeCmd; M.Tilt = BladeTilt; M.Angle = BladeAngle; M.Range = Range; M.bTiller = bTiller;
+	const ASnowGear& Gear = *Mode->Gear;
+	if (bLocal && Gear.Cannons.IsValidIndex(Gear.Towed)) M.Cannon = Gear.Cannons[Gear.Towed].Id;
+	return M;
+}
+
+void AGroomer::Put(EVehicle Machine, const FMachine& M)
+{
+	if (Machine == EVehicle::Snowmobile)
+	{
+		MySled->PlaceAt(M.Pos, M.Yaw);
+		MySled->bOut = M.bOut;
+		MySled->SetActorHiddenInGame(!M.bOut);
+		return;
+	}
+	Pos = AimPos = M.Pos;
+	Z = AimZ = M.Z;
+	Yaw = AimYaw = M.Yaw;
+	TillerYaw = AimTiller = M.TillerYaw;
+	Up = AimUp = M.Up;
+	BladeLift = M.Lift; BladeTilt = M.Tilt; BladeAngle = M.Angle;
+	AimBlade = FVector(M.Lift, M.Tilt, M.Angle);
+	BladeCmd = M.Cmd;
+	Range = FMath::Clamp(M.Range, 1, 3);
+	bTiller = M.bTiller;
+	Speed = YawRate = SlideRight = VelZ = 0;
+	++Placed;
+	if (bLocal) Mode->Gear->Towed = M.Cannon ? Mode->Gear->Cannons.IndexOfByPredicate([&](const FSnowCannon& C) { return C.Id == M.Cannon; }) : INDEX_NONE;
+}
+
+void AGroomer::Borrow(AGroomer& From, EVehicle Machine)
+{
+	if (Asked.IsValid()) return;
+	Asked = &From;
+	AskedFor = Machine;
+	TArray<uint8> Bytes;
+	FMemoryWriter Ar(Bytes);
+	uint8 K = (uint8)Machine;
+	Ar << K;
+	FMachine Mine = Parked(Machine);
+	Mine.Serialize(Ar);
+	Call(From, ECall::AskMachine, Bytes);
+}
+
+void AGroomer::Call(AGroomer& To, ECall What, const TArray<uint8>& Bytes)
+{
+	if (HasAuthority()) To.ClientCall(this, (uint8)What, Bytes);
+	else ServerCall(&To, (uint8)What, Bytes);
+}
+
+void AGroomer::ServerCall_Implementation(AGroomer* To, uint8 What, const TArray<uint8>& Bytes)
+{
+	if (Bytes.Num() > 500) return;
+	if (IsValid(To) && To != this && To->Mode) To->ClientCall(this, What, Bytes);
+	else if ((ECall)What == ECall::AskMachine) ClientCall(To, (uint8)ECall::KeepMachine, Bytes);   // gone home in the meantime
+}
+
+void AGroomer::ClientCall_Implementation(AGroomer* From, uint8 What, const TArray<uint8>& Bytes)
+{
+	if (Mode && bLocal) Hear(From, (ECall)What, Bytes);
+}
+
+void AGroomer::Hear(AGroomer* From, ECall What, const TArray<uint8>& Bytes)
+{
+	if (What == ECall::KeepMachine)
+	{
+		if (Asked.IsValid() && Asked.Get() == From) Say(From->PlayerName() + TEXT(" is using that one"));
+		Asked = nullptr;
+		return;
+	}
+	if (!From || !From->Mode) return;
+	if (What == ECall::TakeRope)
+	{
+		if (bSkiing && !bRope && !Tied.IsValid() && RopeMate() == From) Grab(*From);
+		return;
+	}
+	if (What == ECall::DropRope)
+	{
+		if (Tied.Get() == From) LetGo(From->PlayerName() + TEXT(" let the rope go"));
+		return;
+	}
+	FMemoryReader Ar(Bytes);
+	uint8 K = 0;
+	uint32 Count = 0;
+	FMachine Theirs;
+	Ar << K;
+	if (What == ECall::GiveMachine) Ar << Count;
+	const EVehicle Machine = (EVehicle)K;
+	const bool bOk = Theirs.Serialize(Ar) && (Machine == EVehicle::Groomer || Machine == EVehicle::Snowmobile);
+	if (What == ECall::AskMachine)
+	{
+		if (!bOk || InUse(Machine) || Asked.IsValid() || (Machine == EVehicle::Snowmobile && !MySled->bOut)) { Call(*From, ECall::KeepMachine); return; }
+		TArray<uint8> Out;
+		FMemoryWriter Aw(Out);
+		FMachine Mine = Parked(Machine);
+		Aw << K << PoseCount;
+		Mine.Serialize(Aw);
+		Put(Machine, Theirs);
+		Call(*From, ECall::GiveMachine, Out);
+		Say(From->PlayerName() + (Machine == EVehicle::Groomer ? TEXT(" took your groomer - theirs is yours now") : TEXT(" took your snowmobile - theirs is yours now")));
+		return;
+	}
+	if (What != ECall::GiveMachine || Asked.Get() != From || Machine != AskedFor || !bOk) return;
+	Asked = nullptr;
+	const FMachine Mine = Parked(Machine);
+	Put(Machine, Theirs);
+	// Theirs is where mine was from this moment; anything they sent before they knew is out of date.
+	From->Put(Machine, Mine);
+	From->PoseCount = Count;
+	SwitchTo(Machine, true);
+	Say(FString::Printf(TEXT("In %s's %s"), *From->PlayerName(), Machine == EVehicle::Groomer ? TEXT("groomer") : TEXT("snowmobile")));
 }

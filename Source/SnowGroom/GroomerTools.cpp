@@ -518,6 +518,7 @@ void AGroomer::ToggleSnowfall()
 
 void AGroomer::TowHome()
 {
+	if (Asked.IsValid()) return;
 	if (bRiding) SwitchTo(EVehicle::Groomer);
 	Reset();
 }

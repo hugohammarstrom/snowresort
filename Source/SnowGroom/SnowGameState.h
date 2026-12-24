@@ -74,7 +74,7 @@ private:
 	enum class EThing : uint8 { Cannon, Lamp, Design, Line, Trail, Weather, Count };
 	UPROPERTY(Replicated) uint32 Print = 0;     // of the host's mountain
 	UPROPERTY(Replicated) int32 Protocol = 0;
-	static constexpr int32 OurProtocol = 1;     // bump when messages change
+	static constexpr int32 OurProtocol = 2;     // bump when messages change
 	bool bArrived = false, bAsked = false, bHearing = false;
 	float SinceTold = 0;
 	TMap<uint64, TArray<uint8>> Described;          // placed things, as every player last heard of them

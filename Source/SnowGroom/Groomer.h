@@ -61,8 +61,11 @@ public:
 	enum class EAct : uint8 { Toggle, TurnLeft, TurnRight, Hitch, Raise, Lower, Follow, Snow, Use, Remove };
 	enum class EVehicle { Groomer, Snowmobile, Skis, Foot };
 	EVehicle Vehicle() const { return !bRiding ? EVehicle::Groomer : bWalking ? EVehicle::Foot : bSkiing ? EVehicle::Skis : EVehicle::Snowmobile; }
-	/** The machine within reach of someone on foot, or Foot if there is none. */
-	EVehicle Within() const;
+	/** The machine within reach of someone on foot, or Foot if there is none. It may be a friend's: then Whose says who. */
+	EVehicle Within(AGroomer** Whose = nullptr, bool bEvenTaken = false) const;
+	FString WithinName() const;
+	/** Someone is driving it. */
+	bool InUse(EVehicle Machine) const { return Machine == EVehicle::Groomer ? !bRiding : Vehicle() == EVehicle::Snowmobile || bPartner; }
 	void GetInOrOut();
 	struct FPick
 	{
@@ -91,6 +94,10 @@ public:
 	bool bOnTrail = false;           // the driver is following a trail
 	float TowPace = 0;               // m/s asked of the driver
 	void ToggleRope();
+	/** The friend whose snowmobile this skier is holding on to. Theirs to decide; the driver and everyone else hear of it. */
+	TWeakObjectPtr<AGroomer> Tied;
+	/** What G does with the rope right now, for the HUD. */
+	FString RopeHint() const;
 	// --- Build mode: the view leaves the machine and flies
 	bool bFly = false;
 	void SetFly(bool bOn, bool bForTool = false);
@@ -152,8 +159,39 @@ private:
 	void TakePose(const TArray<uint8>& Bytes);
 	void SendPose(float Dt);
 	void Follow(float Dt);
-	void ShowLoad();
+	void FollowSnow(float Dt);
+	void Overhear(float Dt);
 	void KeepClear();
+	/** Something said by one player to another, through the host. */
+	enum class ECall : uint8 { AskMachine, GiveMachine, KeepMachine, TakeRope, DropRope };
+	void Call(AGroomer& To, ECall What, const TArray<uint8>& Bytes = TArray<uint8>());
+	void Hear(AGroomer* From, ECall What, const TArray<uint8>& Bytes);
+	UFUNCTION(Server, Reliable) void ServerCall(AGroomer* To, uint8 What, const TArray<uint8>& Bytes);
+	UFUNCTION(Client, Reliable) void ClientCall(AGroomer* From, uint8 What, const TArray<uint8>& Bytes);
+	// Getting into a friend's machine swaps it for one's own, so everybody always has one of each.
+	struct FMachine
+	{
+		FVector2D Pos = FVector2D::ZeroVector;
+		FVector Up = FVector::UpVector;
+		float Z = 0, Yaw = 0, TillerYaw = 0, Lift = 0, Cmd = 0, Tilt = 0, Angle = 0;
+		int32 Range = 2;
+		bool bTiller = false, bOut = true;
+		uint32 Cannon = 0;               // on its hitch
+		bool Serialize(FArchive& Ar);
+	};
+	FMachine Parked(EVehicle Machine) const;
+	void Put(EVehicle Machine, const FMachine& To);
+	void Borrow(AGroomer& From, EVehicle Machine);
+	TWeakObjectPtr<AGroomer> Asked;      // for their machine; nothing here may move until they answer
+	EVehicle AskedFor = EVehicle::Foot;
+	uint8 Placed = 0;                    // counts the times the groomer was put somewhere, rather than driven there
+	// Their loose snow, tumbling here: see FSnowGrains::bShadow
+	uint16 Flung = 0, Churned = 0, SeenFlung = 0, SeenChurned = 0, SeenKicked = 0;
+	EVehicle SnowFor = EVehicle::Foot;
+	FTransform SnowFrom;
+	float SnowMs = 0;                    // what it costs, a frame
+	EngineDsp::FInputs Told;             // what their engine is doing, as last heard; Heard eases after it
+	FVector AimBlade = FVector::ZeroVector;   // lift, tilt, angle
 	float SincePose = 0;
 	uint32 PoseCount = 0;
 	bool bPosed = false;
@@ -198,6 +236,12 @@ private:
 	bool bMoving[4] = {}, bEndStop = false;
 	float EngineKw = 0, KwParts[4] = {};   // tracks, blade, tiller, hydraulics
 	void Listen(float Dt);
+	FVector Ear() const { return bFly ? FlyShown : Here3(); }
+	FVector Velocity() const;
+	bool Tilling() const { return bTiller && Speed > 0.1f && TillerDrop > 0.9f; }
+	FGrainMachine Shape() const;
+	void FlingTrack(int32 Side);
+	void FlingDrum(const FVector2D& At);
 	float Thrown[2] = { 0, 0 };
 	float Milled = 0;                 // torn out by the drum, not yet a whole grain
 	float DrumAngle = 0, DrumRate = 0;
@@ -243,6 +287,14 @@ private:
 	void SkijorDemo(float Dt);
 	void DropRope(const TCHAR* Why);
 	void EndTow();
+	// The same rope between two players. Each works out the pull on their own end.
+	AGroomer* RopeMate() const;
+	bool Pulls(const AGroomer& O) const { return O.Tied.Get() == this && O.bSkiing; }
+	void Grab(AGroomer& O);
+	void LetGo(const FString& Why);
+	void HangOn(float Dt);
+	void FeelPull(float Dt);
+	float Tug = 0;                   // how hard the rope pulls this skier, m/s2
 	/** Both ends of the rope, and the pull between them. */
 	void DriveTow(float Dt);
 	void SteerDriver(float Dt);

@@ -5,6 +5,7 @@
 #include "Components/SpotLightComponent.h"
 #include "EngineSynth.h"
 #include "Engine/GameViewportClient.h"
+#include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetMaterialLibrary.h"
@@ -284,12 +285,12 @@ void AGroomer::Init(ASnowGameState* InMode, bool bInLocal)
 	BuildMeshes();
 	Pos = Home();
 	Z = Mode->Terrain->Field.SurfaceAt(Pos.X, Pos.Y);
+	Synth->Start();
 	if (!bLocal)
 	{
 		Pose(0);
 		return;
 	}
-	Synth->Start();
 	float Cut = 0;
 	GConfig->GetFloat(TEXT("Audio"), TEXT("PlatformHeadroomDB"), Cut, GEngineIni);
 	UE_LOG(LogTemp, Display, TEXT("Sound: platform volume cut %.1f dB"), Cut);
@@ -356,6 +357,7 @@ void AGroomer::Reset()
 	Pos = Home();
 	Yaw = CamFollow = TillerYaw = 90;
 	Speed = SlideRight = VelZ = 0;
+	++Placed;
 	bWinch = false;
 	Z = Mode->Terrain->Field.SurfaceAt(Pos.X, Pos.Y);
 	SettleGrains();
@@ -489,7 +491,7 @@ float AGroomer::HereYaw() const { return bRiding ? Ride().Yaw : Yaw; }
 void AGroomer::SwitchTo(EVehicle To, bool bWalk)
 {
 	const EVehicle Old = Vehicle();
-	if (To == Old) return;
+	if (To == Old || Asked.IsValid()) return;
 	const FVector2D From = Here();
 	const float Facing = HereYaw();
 	const FVector2D N(FMath::Cos(FMath::DegreesToRadians(Facing)), FMath::Sin(FMath::DegreesToRadians(Facing)));
@@ -581,21 +583,45 @@ void AGroomer::Fly(float Dt, const FVector2D& Move, float Rise, bool bFast)
 	FlyPos.Z = FMath::Max(FlyGround + FlyHeight, Ground + 2);
 }
 
-AGroomer::EVehicle AGroomer::Within() const
+AGroomer::EVehicle AGroomer::Within(AGroomer** Whose, bool bEvenTaken) const
 {
 	if (!bWalking) return EVehicle::Foot;
 	const FVector2D Me = MyFeet->Pos;
-	if (MySled->bOut && FVector2D::Distance(Me, MySled->Pos) < 2.4) return EVehicle::Snowmobile;
-	const FVector2D N(FMath::Cos(FMath::DegreesToRadians(Yaw)), FMath::Sin(FMath::DegreesToRadians(Yaw))), D = Me - Pos;
-	return FMath::Abs(D | N) < 5.5 && FMath::Abs(D | FVector2D(-N.Y, N.X)) < 4 ? EVehicle::Groomer : EVehicle::Foot;
+	EVehicle Best = EVehicle::Foot;
+	double Near = 1e9;
+	auto Try = [&](const AGroomer& O)
+	{
+		// A sled beside a groomer is the one that was walked up to.
+		const double S = FVector2D::Distance(Me, O.MySled->Pos), C = 10 + FVector2D::Distance(Me, O.Pos);
+		const FVector2D N(FMath::Cos(FMath::DegreesToRadians(O.Yaw)), FMath::Sin(FMath::DegreesToRadians(O.Yaw))), D = Me - O.Pos;
+		const bool bCat = FMath::Abs(D | N) < 5.5 && FMath::Abs(D | FVector2D(-N.Y, N.X)) < 4;
+		for (const EVehicle V : { EVehicle::Snowmobile, EVehicle::Groomer })
+		{
+			const bool bSled = V == EVehicle::Snowmobile;
+			if ((&O != this && !bEvenTaken && O.InUse(V)) || !(bSled ? O.MySled->bOut && S < 2.4 : bCat) || (bSled ? S : C) >= Near) continue;
+			Near = bSled ? S : C;
+			Best = V;
+			if (Whose) *Whose = const_cast<AGroomer*>(&O);
+		}
+	};
+	Try(*this);
+	if (Mode->Networked())
+		for (TActorIterator<AGroomer> It(GetWorld()); It; ++It) if (*It != this && It->Mode && It->bPosed) Try(**It);
+	return Best;
 }
 
 void AGroomer::GetInOrOut()
 {
 	if (bWalking)
 	{
-		const EVehicle To = Within();
-		if (To == EVehicle::Foot) Say(TEXT("No machine within reach - walk up to one"));
+		AGroomer* Whose = nullptr;
+		const EVehicle To = Within(&Whose);
+		if (To == EVehicle::Foot)
+		{
+			Within(&Whose, true);
+			Say(Whose ? Whose->PlayerName() + TEXT(" is driving that one") : FString(TEXT("No machine within reach - walk up to one")));
+		}
+		else if (Whose != this) Borrow(*Whose, To);
 		else SwitchTo(To, true);
 		return;
 	}
@@ -756,6 +782,102 @@ void AGroomer::Drive(float Dt)
 	}
 }
 
+FVector AGroomer::Velocity() const
+{
+	const FTransform X = Frame();
+	return X.GetUnitAxis(EAxis::X) * Speed + X.GetUnitAxis(EAxis::Y) * SlideRight;
+}
+
+/** Snow squeezed out from under the leading end of a track is flung aside as a grain. */
+void AGroomer::FlingTrack(int32 S)
+{
+	const FVector2D H2 = FVector2D(Frame().GetUnitAxis(EAxis::X)).GetSafeNormal(), R2(-H2.Y, H2.X);
+	const double Side = FMath::FRand() < 0.6f ? (S ? 1 : -1) : (S ? -1 : 1);
+	const FVector2D P = Pos + R2 * (S ? TrackY : -TrackY) + R2 * Side * (TrackHalfW + FMath::FRandRange(0.06, 0.2)) + H2 * FMath::Sign(Speed) * FMath::FRandRange(0.8, 2.1);
+	Grains.Emit(FVector(P, Mode->Terrain->Field.SurfaceAt(P.X, P.Y) + 0.1), Velocity() * 0.35 + FVector(R2 * Side * FMath::FRandRange(0.4, 1.3), FMath::FRandRange(0.6, 1.8)));
+}
+
+/** Chopped snow is flung up and forward off the drum, then falls back in front of the finisher. */
+void AGroomer::FlingDrum(const FVector2D& At)
+{
+	const FVector Along = FRotator(0, TillerYaw, 0).Vector(), Across(-Along.Y, Along.X, 0);
+	Grains.Emit(FVector(At, Mode->Terrain->Field.SurfaceAt(At.X, At.Y) + FMath::FRandRange(0.1, 0.35)),
+		Velocity() + Along * FMath::FRandRange(-0.2, 1.3) + Across * FMath::FRandRange(-0.5, 0.5) + FVector(0, 0, FMath::FRandRange(0.8, 2.3)));
+}
+
+FGrainMachine AGroomer::Shape() const
+{
+	FGrainMachine M;
+	M.Frame = Frame();
+	M.Velocity = Velocity();
+	M.BladeX = BladeX;
+	M.BladeHalfW = BladeHalfW;
+	M.BladeLift = BladeLift;
+	M.BladeTilt = BladeTilt;
+	M.BladeAngle = FMath::DegreesToRadians(BladeAngle);
+	M.TrackY = TrackY;
+	M.TrackHalfW = TrackHalfW;
+	M.TrackHalfL = TrackHalfL;
+	M.Tiller = TillerAt();
+	M.bTilling = Tilling();
+	M.bBuilding = bGuided;
+	return M;
+}
+
+/** Another player's loose snow, as grains: as many as they have, where they have them, tumbling by themselves in between. */
+void AGroomer::FollowSnow(float Dt)
+{
+	const double T0 = FPlatformTime::Seconds();
+	const AGroomer* Me = Mode->Groomer;
+	const FTransform X = bRiding ? Ride().Frame() : Frame();
+	const bool bFar = !Me || FVector2D::Distance(FVector2D(Me->Ear()), Here()) > 140;
+	const uint16 Kicked = MySled->Kicked;
+	Grains.bShadow = true;
+	if (bFar || SnowFor != Vehicle() || FVector::Distance(SnowFrom.GetLocation(), X.GetLocation()) > 5)
+	{
+		// Out of sight, or somewhere else altogether.
+		Grains.Clear();
+		SnowFor = Vehicle();
+		SnowFrom = X;
+		SeenFlung = Flung; SeenChurned = Churned; SeenKicked = Kicked;
+		if (bFar || Dt <= 0) return;
+	}
+	auto Since = [](uint16 Now, uint16& Seen) { const int32 N = uint16(Now - Seen); Seen = Now; return FMath::Min(N, 80); };
+	for (int32 N = Since(Kicked, SeenKicked); N > 0; --N) MySled->Kick(0.7f, Grains);
+	MySled->Kicked = Kicked;
+	const int32 ByTracks = Since(Flung, SeenFlung), ByDrum = Since(Churned, SeenChurned);
+	if (!bRiding)
+	{
+		for (int32 N = 0; N < ByTracks; ++N) FlingTrack(FMath::RandRange(0, 1));
+		const FVector2D T2 = FVector2D(FRotator(0, TillerYaw, 0).Vector()), Across(-T2.Y, T2.X);
+		for (int32 N = 0; N < ByDrum; ++N) FlingDrum(TillerAt() + T2 * DrumX * Up.Z + Across * FMath::FRandRange(-TillerHalfW, TillerHalfW));
+		// The cut: whatever each part of the blade is short of boils up along the edge.
+		const double Turn = FMath::DegreesToRadians(BladeAngle);
+		for (int32 B = 0; B < FSnowGrains::Bins; ++B)
+		{
+			const int32 Short = Grains.Want[B] - Grains.Ahead[B];
+			if (Short <= 0 || BladeLift >= 0.8f) continue;
+			const bool bHeap = Short > 25;   // just come into view, so not a cut but the whole pile at once
+			for (int32 N = FMath::Min(bHeap ? 12 : 5, FMath::CeilToInt32(Short * FMath::Min(1.f, Dt * 15))); N > 0; --N)
+			{
+				const double L = ((B + FMath::FRand()) / FSnowGrains::Bins * 2 - 1) * BladeHalfW, F = 0.22 + FMath::Max(0.0, FMath::Abs(L) - 0.93) * 0.25 + FMath::FRandRange(0.0, bHeap ? 1.2 : 0.1);
+				FVector P = X.TransformPosition(FVector(BladeX + F * FMath::Cos(Turn) - L * FMath::Sin(Turn), F * FMath::Sin(Turn) + L * FMath::Cos(Turn), BladeLift + L * BladeTilt));
+				P.Z = FMath::Max(P.Z, (double)Mode->Terrain->Field.SurfaceAt(P.X, P.Y)) + 0.1 + FMath::FRandRange(0.0, bHeap ? 0.8 : 0.15);
+				Grains.Emit(P, Velocity() + FVector(0, 0, FMath::FRandRange(0.0, 0.6)));
+			}
+		}
+	}
+	FGrainMachine M = bRiding ? Ride().Shape() : Shape();
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt(Dt / 0.02f), 1, 4);
+	for (int32 I = 1; I <= Steps; ++I)
+	{
+		M.Frame.Blend(SnowFrom, X, float(I) / Steps);
+		Grains.Step(Mode->Terrain->Field, M, Dt / Steps);
+	}
+	SnowFrom = X;
+	SnowMs = FMath::Lerp(SnowMs, float(FPlatformTime::Seconds() - T0) * 1000, 0.05f);
+}
+
 void AGroomer::Work(float Dt)
 {
 	FSnowField& F = Mode->Terrain->Field;
@@ -767,10 +889,10 @@ void AGroomer::Work(float Dt)
 	const FVector Edge = X.TransformPosition(FVector(BladeX, 0, BladeLift));
 	const float AC = FMath::Cos(FMath::DegreesToRadians(BladeAngle)), AS = FMath::Sin(FMath::DegreesToRadians(BladeAngle));
 	const FVector2D BF = H2 * AC + R2 * AS, BR = R2 * AC - H2 * AS;   // the blade's own forward and right
-	const FVector Velocity = Fwd * Speed + Right * SlideRight;
 	FSnowTool T;
 	T.Fwd = H2;
 	float CutNow = 0;
+	const FVector Moving = Velocity();
 	if (Speed > 0.05f && BladeLift < 0.8f)
 	{
 		T.Fwd = BF;
@@ -785,7 +907,7 @@ void AGroomer::Work(float Dt)
 			// Cut snow boils up from the edge, just ahead of the moldboard.
 			CutNow += V;
 			const FVector2D P = FVector2D(Edge) + BR * L + BF * (0.22 + FMath::Max(0.f, FMath::Abs(L) - 0.93f) * 0.25f);
-			Grains.Cut(L, BladeHalfW, V, FVector(P, T.Z + T.SlopeRight * L + 0.1), Velocity);
+			Grains.Cut(L, BladeHalfW, V, FVector(P, T.Z + T.SlopeRight * L + 0.1), Moving);
 		},
 		[&](const FVector2D& At)
 		{
@@ -803,16 +925,10 @@ void AGroomer::Work(float Dt)
 		{
 			T.Center = Pos + R2 * (S ? TrackY : -TrackY);
 			F.PressTrack(T, Odo[S], (FMath::Abs(Speed + (S ? -1 : 1) * YawRate * TrackY) + FMath::Abs(YawRate) * TrackHalfL * 0.5f) * Dt, &Thrown[S]);
-			// Snow squeezed out from under the leading end of the track is flung aside as grains.
-			for (; Thrown[S] >= FSnowGrains::Volume; Thrown[S] -= FSnowGrains::Volume)
-			{
-				const double Side = FMath::FRand() < 0.6f ? (S ? 1 : -1) : (S ? -1 : 1);
-				const FVector2D P = T.Center + R2 * Side * (TrackHalfW + FMath::FRandRange(0.06, 0.2)) + H2 * FMath::Sign(Speed) * FMath::FRandRange(0.8, 2.1);
-				Grains.Emit(FVector(P, F.SurfaceAt(P.X, P.Y) + 0.1), Velocity * 0.35 + FVector(R2 * Side * FMath::FRandRange(0.4, 1.3), FMath::FRandRange(0.6, 1.8)));
-			}
+			for (; Thrown[S] >= FSnowGrains::Volume; Thrown[S] -= FSnowGrains::Volume, ++Flung) FlingTrack(S);
 		}
 
-	const bool bTilling = bTiller && Speed > 0.1f && TillerDrop > 0.9f;
+	const bool bTilling = Tilling();
 	if (bTilling)
 	{
 		T.Center = TillerAt();
@@ -827,35 +943,17 @@ void AGroomer::Work(float Dt)
 		T.HalfLength = 0.45f;
 		F.Till(T);
 
-		// Chopped snow is flung up and forward off the drum, then falls back in front of the finisher.
-		const FVector Along(T.Fwd, 0), Across(-T.Fwd.Y, T.Fwd.X, 0);
 		FSnowTool D = T;
 		D.Center += T.Fwd * DrumX * Up.Z;
 		D.HalfLength = 0.22f;
 		F.Mill(D, [&](const FVector2D& At, float V)
 		{
 			MillVol += V;
-			for (Milled += V; Milled >= FSnowGrains::Volume; Milled -= FSnowGrains::Volume)
-				Grains.Emit(FVector(At, F.SurfaceAt(At.X, At.Y) + FMath::FRandRange(0.1, 0.35)),
-					Velocity + Along * FMath::FRandRange(-0.2, 1.3) + Across * FMath::FRandRange(-0.5, 0.5) + FVector(0, 0, FMath::FRandRange(0.8, 2.3)));
+			for (Milled += V; Milled >= FSnowGrains::Volume; Milled -= FSnowGrains::Volume, ++Churned) FlingDrum(At);
 		});
 	}
 
-	FGrainMachine Machine;
-	Machine.Frame = X;
-	Machine.Velocity = Velocity;
-	Machine.BladeX = BladeX;
-	Machine.BladeHalfW = BladeHalfW;
-	Machine.BladeLift = BladeLift;
-	Machine.BladeTilt = BladeTilt;
-	Machine.BladeAngle = FMath::DegreesToRadians(BladeAngle);
-	Machine.TrackY = TrackY;
-	Machine.TrackHalfW = TrackHalfW;
-	Machine.TrackHalfL = TrackHalfL;
-	Machine.Tiller = TillerAt();
-	Machine.bTilling = bTilling;
-	Machine.bBuilding = bGuided;
-	Grains.Step(F, Machine, Dt);
+	Grains.Step(F, Shape(), Dt);
 	Load = FMath::FInterpTo(Load, Grains.BladeLoad(), Dt, 6);
 
 	// Snow dust: from the blade when it is moving snow, from the tiller when it is spinning.
@@ -1020,9 +1118,8 @@ void AGroomer::Pose(float Dt)
 		Shown = FMath::Max(Shown, S + 1);
 	}
 	const int32 Touched = FMath::Max(Shown, GrainsShown);
-	if (!bLocal) ShowLoad();
-	else if (Touched) GrainMesh->BatchUpdateInstancesTransforms(0, TArrayView<const FTransform>(GrainXf.GetData(), Touched), true, true, true);
-	if (bLocal) GrainsShown = Shown;
+	if (Touched) GrainMesh->BatchUpdateInstancesTransforms(0, TArrayView<const FTransform>(GrainXf.GetData(), Touched), true, true, true);
+	GrainsShown = Shown;
 
 	const float Arc = PI * WheelR, Run = RunHalf * 2, Loop = 2 * (Arc + Run);
 	for (int32 S = 0; S < 2; ++S)
@@ -1056,8 +1153,8 @@ void AGroomer::Pose(float Dt)
 	MySled->Pose(Dt, Vehicle() == EVehicle::Snowmobile || (bSkiing && bPartner), bLights);
 	MyFeet->bHidden = CamMode == 1 && !bFly;
 	MyFeet->Pose(Dt, bWalking, bLights);
-	MySkis->bTowed = bRope;
-	MySkis->TowAt = MySled->Hitch();
+	MySkis->bTowed = bRope || Tied.IsValid();
+	MySkis->TowAt = (Tied.IsValid() ? Tied->MySled : MySled)->Hitch();
 	MySkis->Pose(Dt, (bRiding && bSkiing) || bPartner, bLights);
 	DrawRope();
 	Cable->SetVisibility(bWinch);
@@ -1199,6 +1296,8 @@ void AGroomer::Tick(float Dt)
 	if (!bLocal)
 	{
 		Follow(Dt);
+		if (bPosed) FollowSnow(Dt);
+		Overhear(Dt);
 		Pose(Dt);
 		return;
 	}
@@ -1233,7 +1332,9 @@ void AGroomer::Tick(float Dt)
 			MyFeet->LookYaw = CamFollow + CamYaw;
 			const int32 Steps = FMath::Clamp(FMath::CeilToInt(FMath::Max(Sled.Speed() * Dt / 0.25f, Dt / 0.012f)), 1, 10);
 			if (bPartner) DriveTow(Dt);
+			else if (bSkiing && Tied.IsValid()) HangOn(Dt);
 			else for (int32 I = 0; I < Steps; ++I) Sled.Drive(Dt / Steps, SledThrottle, SledSteer, Grains, [this](const FVector& At, const FVector& V, float Size) { Spray(At, V, Size); });
+			if (!bWalking && !bSkiing) FeelPull(Dt);
 			if (!bWalking) KeepOff(Sled);
 			if (Sled.Jumps != JumpsSeen)
 			{
@@ -1244,7 +1345,7 @@ void AGroomer::Tick(float Dt)
 			if (Sled.Crashes != CrashesSeen)
 			{
 				CrashesSeen = Sled.Crashes;
-				if (!bPartner) Say(TEXT("Ouch!"));   // otherwise the rope has had its say
+				if (!bPartner && !Tied.IsValid()) Say(TEXT("Ouch!"));   // otherwise the rope has had its say
 			}
 			SledTop = FMath::Max(SledTop, Sled.Speed());
 		}

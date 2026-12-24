@@ -6,6 +6,9 @@
 #include "EngineDsp.h"
 #include "EngineSynth.generated.h"
 
+/** Where a sound comes from: 0..1 loud, -1 left to 1 right, 0..1 of the treble left by the distance. */
+struct FSoundPlace { float Volume = 1, Pan = 0, Clear = 1; };
+
 /** Plays EngineDsp::FMixer from what the game says the machines are doing. All synthesized, no audio assets. */
 UCLASS()
 class UEngineSynth : public USynthComponent
@@ -20,24 +23,34 @@ public:
 		return false;
 	}
 	/** Game thread, once a frame. */
-	void Send(const EngineDsp::FInputs& In)
+	void Send(const EngineDsp::FInputs& In, const FSoundPlace& From = FSoundPlace())
 	{
 		FScopeLock Lock(&Gate);
 		Shared = In;
+		SharedAt = From;
 	}
 protected:
 	virtual bool Init(int32& SampleRate) override
 	{
 		NumChannels = 2;
 		Mixer.Init(SampleRate);
-		if (Load(TEXT("Sounds/Diesel.bin"), Diesel)) Mixer.Groomer.Use(&Diesel);
-		if (Load(TEXT("Sounds/Snowmobile.bin"), TwoStroke)) Mixer.Sled.Use(&TwoStroke);
+		// Several players' engines share the recordings, which are never written to once loaded.
+		struct FTapes
+		{
+			EngineDsp::FRecording Diesel, TwoStroke;
+			bool bDiesel = Load(TEXT("Sounds/Diesel.bin"), Diesel), bTwoStroke = Load(TEXT("Sounds/Snowmobile.bin"), TwoStroke);
+		};
+		static FTapes Tapes;
+		if (Tapes.bDiesel) Mixer.Groomer.Use(&Tapes.Diesel);
+		if (Tapes.bTwoStroke) Mixer.Sled.Use(&Tapes.TwoStroke);
 		return true;
 	}
 	virtual int32 OnGenerateAudio(float* Out, int32 Num) override;
 private:
+	friend struct FNetTest;
 	FCriticalSection Gate;
 	EngineDsp::FInputs Shared, Now;
-	EngineDsp::FRecording Diesel, TwoStroke;
+	FSoundPlace SharedAt, At, Heard;       // Heard eases after At, so nothing clicks
+	float Dull[2] = { 0, 0 };
 	EngineDsp::FMixer Mixer;
 };
