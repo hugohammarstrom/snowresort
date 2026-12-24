@@ -3,7 +3,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowGrains.h"
 #include "SnowScenery.h"
@@ -38,7 +38,7 @@ ASnowmobile::ASnowmobile()
 	Lamp->SetVisibility(false);
 }
 
-void ASnowmobile::Init(ASnowGameMode* InMode)
+void ASnowmobile::Init(ASnowGameState* InMode)
 {
 	Mode = InMode;
 	UMaterialInterface* Toon = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Toon.M_Toon"));
@@ -324,4 +324,44 @@ void ASnowmobile::Serialize(FArchive& Ar)
 		bOut = false;
 		SetActorHiddenInGame(true);
 	}
+}
+
+void ASnowmobile::Net(FArchive& Ar)
+{
+	const FVector2D P0 = Pos;
+	const float Z0 = Z, Yaw0 = Yaw;
+	const FVector Up0 = Up;
+	const bool bWasOut = bOut;
+	FVector3f U(Up);
+	FVector2f V(Vel);
+	Ar << bOut << Pos << Z << Yaw << U << V << VelZ << bAir;
+	NetPose(Ar);
+	if (!Ar.IsLoading()) return;
+	Up = FVector(U).GetSafeNormal(1e-6, FVector::UpVector);
+	Vel = FVector2D(V);
+	AimPos = Pos;
+	AimZ = Z;
+	AimYaw = Yaw;
+	AimUp = Up;
+	SetActorHiddenInGame(!bOut);
+	if (!bWasOut || FVector2D::Distance(P0, Pos) > 15) return;   // fetched, or carried up the lift
+	Pos = P0;
+	Z = Z0;
+	Yaw = Yaw0;
+	Up = Up0;
+}
+
+void ASnowmobile::NetPose(FArchive& Ar) { Ar << Lean << SteerShown << Squat; }
+
+void ASnowmobile::Coast(float Dt)
+{
+	const float K = 1 - FMath::Exp(-14 * Dt);
+	AimPos += Vel * Dt;
+	AimZ += VelZ * Dt;
+	Pos += Vel * Dt;
+	Z += VelZ * Dt;
+	Pos += (AimPos - Pos) * K;
+	Z += (AimZ - Z) * K;
+	Yaw = FRotator::NormalizeAxis(Yaw + FMath::FindDeltaAngleDegrees(Yaw, AimYaw) * K);
+	Up = FMath::Lerp(Up, AimUp, K).GetSafeNormal(1e-6, FVector::UpVector);
 }

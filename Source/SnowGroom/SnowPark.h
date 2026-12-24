@@ -20,6 +20,7 @@ struct FSnowDesign
 	FVector3f Plane = FVector3f::ZeroVector;   // base height at the origin, slope along, slope across
 	// Refreshed while someone is near
 	float Built = 0, Missing = 0;
+	uint32 Id = 0;                // the same for every player
 
 	float Height() const;
 	float HalfWidth() const;
@@ -48,6 +49,7 @@ struct FGradeLine
 	TArray<FVector> Stakes;      // Z is the finished surface
 	TArray<FVector> Curve;       // about one point per metre, through every stake
 	FBox2D Bounds = FBox2D(ForceInit);
+	uint32 Id = 0;
 	float OnGrade = 0;           // share of the lane within a few centimetres
 
 	void Rebuild();
@@ -83,6 +85,11 @@ public:
 	int32 Nearest(const FVector2D& P, float MaxDist) const;
 	void Place();
 	bool RemoveNearest(const FVector2D& P);
+	void RemoveDesign(int32 I);
+	void RemoveLine(int32 I);
+	/** Another player planned or changed one. Its index. */
+	int32 SetDesign(const FSnowDesign& D);
+	int32 SetLine(uint32 Id, const TArray<FVector>& Stakes);
 	void Serialize(FArchive& Ar);
 	void SerializeStakes(FArchive& Ar);
 

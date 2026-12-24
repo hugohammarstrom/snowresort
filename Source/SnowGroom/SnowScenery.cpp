@@ -286,6 +286,7 @@ int32 ASnowScenery::Fell(const FVector2D& At, float Radius, const FVector2D& Pus
 				++Count;
 			}
 	}
+	if (Count && OnFelled) OnFelled(At, Radius, Push);
 	return Count;
 }
 

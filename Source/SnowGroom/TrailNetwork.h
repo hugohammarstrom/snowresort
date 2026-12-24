@@ -16,6 +16,7 @@ struct FTrail
 	TArray<FVector2f> Edge;      // groomed half-width left/right at each point
 	bool bOpen = false;          // finished
 	float Plan = 5;              // intended width, edge to edge
+	uint32 Id = 0;               // the same for every player
 	// Derived
 	float Length = 0, Drop = 0, Width = 0, Coverage = 0, Steepest = 0;
 	EGrade Grade = EGrade::Green;
@@ -45,6 +46,9 @@ public:
 	void Reshape(int32 Trail, const TArray<FVector2D>& Clicks);
 	void Settle(int32 Trail);
 	bool DeleteNearest(const FVector2D& At);
+	void RemoveTrail(int32 I);
+	/** Another player finished or changed one. Its index. */
+	int32 SetTrail(const FTrail& T);
 	const FTrail* Active() const { return bRecording ? &Trails.Last() : nullptr; }
 	int32 Nearest(const FVector2D& At, float MaxDist) const;
 	void Serialize(FArchive& Ar);

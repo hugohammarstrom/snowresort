@@ -4,7 +4,7 @@
 #include "Groomer.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowGrains.h"
 #include "SnowScenery.h"
@@ -30,7 +30,7 @@ AWalker::AWalker()
 	}
 }
 
-void AWalker::Init(ASnowGameMode* InMode)
+void AWalker::Init(ASnowGameState* InMode)
 {
 	Mode = InMode;
 	UMaterialInterface* Toon = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Toon.M_Toon"));
@@ -79,11 +79,11 @@ void AWalker::KeepOut(FVector2D& At) const
 		if (Side <= Front && Side <= Back) At += R * (Y < 0 ? -Side : Side);
 		else At += H * (Front < Back ? Front : -Back);
 	};
-	const AGroomer& G = *Mode->Groomer;
+	const AGroomer& G = *Rig;
 	Box(G.Pos, G.Yaw, -2.6, 2.7, 2.05);
 	Box(G.Pos, G.Yaw, 3.0, 3.8, 2.9);
 	Box(G.Pos, G.Yaw, -4.3, -2.6, 2.6);
-	if (Mode->Sled->bOut) Box(Mode->Sled->Pos, Mode->Sled->Yaw, -1.5, 1.4, 0.45);
+	if (G.MySled->bOut) Box(G.MySled->Pos, G.MySled->Yaw, -1.5, 1.4, 0.45);
 }
 
 void AWalker::Drive(float Dt, float Throttle, float Steer, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray)
@@ -195,4 +195,18 @@ void AWalker::Pose(float Dt, bool bRidden, bool bLight)
 	for (int32 I = 0; I < 2; ++I) Skis[I]->SetRelativeLocation(FVector(0, I ? 10 : -10, H * 100));
 	Rider->SetRelativeLocationAndRotation(FVector(0, 0, H * 100), FRotator(-4 - 14 * Amp * (bRun ? 1 : 0.4f), 0, 0));
 	for (int32 I = 0; I < 2; ++I) Arms[I]->SetRelativeRotation(FRotator(bAir ? 40.f : FMath::RadiansToDegrees(-0.9f * (Swing[I] - 0.6f * Squat)) + 6, 0, 0));
+}
+
+void AWalker::NetPose(FArchive& Ar)
+{
+	Super::NetPose(Ar);
+	Ar << Stride << Amp << Sink << bRun;
+}
+
+void AWalker::Coast(float Dt)
+{
+	Super::Coast(Dt);
+	// The legs keep going between two messages.
+	const float Now = Speed();
+	if (!bAir && Now > 0.15f) Stride = FMath::Frac(Stride + Now * Dt / FMath::Lerp(1.25f, 2.5f, FMath::Clamp((Now - 1.5f) / 3.5f, 0.f, 1.f)));
 }

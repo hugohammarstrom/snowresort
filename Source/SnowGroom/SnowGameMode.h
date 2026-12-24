@@ -3,47 +3,16 @@
 #include "GameFramework/GameModeBase.h"
 #include "SnowGameMode.generated.h"
 
+/** The rules for who may join, which only exist on the host. The mountain itself is in ASnowGameState, which everyone has. */
 UCLASS()
 class ASnowGameMode : public AGameModeBase
 {
 	GENERATED_BODY()
 public:
+	static constexpr int32 MaxPlayers = 4;
+
 	ASnowGameMode();
 	virtual void StartPlay() override;
-	virtual void Tick(float Dt) override;
-	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
-
-	virtual void InitGame(const FString& Map, const FString& Options, FString& Error) override;
-
-	struct FSite { FString Name, Saved; FDateTime Time; };
-	/** Saved mountains, latest first. */
-	TArray<FSite> Sites() const;
-	FString Site = TEXT("Mountain");
-	void OpenSite(const FString& Name);
-	void NewSite();
-
-	bool Save();
-	bool Load();
-
-	UPROPERTY() TObjectPtr<class ASnowTerrain> Terrain;
-	UPROPERTY() TObjectPtr<class ASnowScenery> Scenery;
-	UPROPERTY() TObjectPtr<class ATrailNetwork> Trails;
-	UPROPERTY() TObjectPtr<class ASnowPark> Park;
-	UPROPERTY() TObjectPtr<class ASnowGear> Gear;
-	UPROPERTY() TObjectPtr<class ASnowmobile> Sled;
-	UPROPERTY() TObjectPtr<class ASkier> Skier;
-	UPROPERTY() TObjectPtr<class AWalker> Walker;
-	UPROPERTY() TObjectPtr<class ASnowSky> Sky;
-	UPROPERTY() TObjectPtr<class AGroomer> Groomer;
-	static constexpr int32 FirstSeed = 1912;
-	int32 Seed = FirstSeed;
-	bool bDemo = false, bTest = false;
-
-private:
-	bool bStartInMenu = false;
-	float SinceSave = 0;
-	static FString SaveDir();
-	static int32 PeekSeed(const FString& Path);
-	TSharedPtr<SWidget> Hud;
-	FString SavePath() const;
+	virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& Error) override;
+	virtual APawn* SpawnDefaultPawnAtTransform_Implementation(AController* For, const FTransform& At) override;
 };

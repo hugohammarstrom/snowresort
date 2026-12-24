@@ -1,5 +1,7 @@
 #include "SnowField.h"
 #include "Async/ParallelFor.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 
 using namespace Snow;
 
@@ -472,6 +474,9 @@ void FSnowField::Snowfall(float Metres)
 	{
 		const FIntPoint Key = Keys[SnowfallCursor++ % Keys.Num()];
 		FSnowPage& P = *Pages[Key];
+		// It snows on every player's machine by itself, so none of this is news to the others.
+		if (const TUniquePtr<FSnowShared>* S = Told.Find(Key))
+			for (int32 N = 0; N < FSnowPage::Num; ++N) (*S)->Depth[N] += (P.Base[N] - (*S)->Depth[N]) * FMath::Min(1.f, Fall * 1.5f);
 		for (int32 N = 0; N < FSnowPage::Num; ++N)
 		{
 			// Fresh snow drifts back toward the natural surface rather than piling up forever.
@@ -547,5 +552,194 @@ void FSnowField::Serialize(FArchive& Ar)
 	{
 		Ar << It.Key;
 		Cells(*It.Value);
+	}
+}
+
+// --- Several players
+
+static uint8 Byte(float V) { return (uint8)FMath::Clamp(FMath::RoundToInt32(V * 255), 0, 255); }
+static int16 Milli(float V) { return (int16)FMath::Clamp(FMath::RoundToInt32(V * 1000), -32000, 32000); }
+
+uint32 FSnowField::Fingerprint() const { return FCrc::MemCrc32(Map.GetData(), Map.Num() * sizeof(float)); }
+
+void FSnowField::Share(bool bOn)
+{
+	if (bOn == bShared) return;
+	bShared = bOn;
+	Untold.Reset();
+	Told.Reset();
+	if (!bOn) return;
+	for (const auto& It : Pages)
+	{
+		const FSnowPage& P = *It.Value;
+		FSnowShared& S = ToldPage(It.Key, P);
+		for (int32 N = 0; N < FSnowPage::Num; ++N)
+		{
+			S.Depth[N] = P.Depth[N];
+			S.Odo[N] = P.Odo[N];
+			S.Lat[N] = Milli(P.Lat[N]);
+			S.Groom[N] = Byte(P.Groom[N]);
+			S.Track[N] = Byte(P.Track[N]);
+			S.Pack[N] = Byte(P.Pack[N]);
+		}
+	}
+}
+
+/** A page nobody has mentioned yet is known to everyone as untouched snow. */
+FSnowShared& FSnowField::ToldPage(FIntPoint Key, const FSnowPage& P)
+{
+	TUniquePtr<FSnowShared>& S = Told.FindOrAdd(Key);
+	if (!S)
+	{
+		S = MakeUnique<FSnowShared>();
+		FMemory::Memzero(*S);
+		FMemory::Memcpy(S->Depth, P.Base, sizeof(S->Depth));
+	}
+	return *S;
+}
+
+void FSnowField::TakeChanges(TFunctionRef<void(const TArray<uint8>&)> Send)
+{
+	constexpr int32 Side = 16;   // cells along a dirty tile
+	static_assert(Side * Snow::Cell == DirtyTile);
+	TArray<uint8> Bytes;
+	FMemoryWriter Ar(Bytes);
+	auto Flush = [&]
+	{
+		if (Bytes.Num()) Send(Bytes);
+		Bytes.Reset();
+		Ar.Seek(0);
+	};
+	for (const FIntPoint& T : Untold)
+	{
+		const FIntPoint Key(T.X >> 2, T.Y >> 2);
+		const TUniquePtr<FSnowPage>* Page = Pages.Find(Key);
+		if (!Page) continue;
+		const FSnowPage& P = **Page;
+		FSnowShared& S = ToldPage(Key, P);
+		uint8 Cells[Side * Side];
+		int32 Num = 0;
+		auto At = [&](int32 C) { return ((T.Y * Side + C / Side) & 63) * PageCells + ((T.X * Side + C % Side) & 63); };
+		for (int32 C = 0; C < Side * Side; ++C)
+		{
+			const int32 N = At(C);
+			const uint8 G = Byte(P.Groom[N]), K = Byte(P.Track[N]);
+			if (Milli(P.Depth[N] - S.Depth[N]) || G != S.Groom[N] || K != S.Track[N] || Byte(P.Pack[N]) != S.Pack[N] || (G && Milli(P.Lat[N]) != S.Lat[N]) || (K && P.Odo[N] != S.Odo[N])) Cells[Num++] = C;
+		}
+		if (!Num) continue;
+		int16 X = T.X, Y = T.Y;
+		uint8 Last = Num - 1;
+		Ar << X << Y << Last;
+		for (int32 I = 0; I < Num; ++I)
+		{
+			const int32 N = At(Cells[I]);
+			int16 D = Milli(P.Depth[N] - S.Depth[N]);
+			S.Depth[N] += D * 0.001f;   // what rounding leaves over goes with the next change
+			S.Groom[N] = Byte(P.Groom[N]);
+			S.Track[N] = Byte(P.Track[N]);
+			S.Pack[N] = Byte(P.Pack[N]);
+			S.Lat[N] = Milli(P.Lat[N]);
+			S.Odo[N] = P.Odo[N];
+			Ar << Cells[I] << D << S.Groom[N] << S.Track[N] << S.Pack[N];
+			if (S.Groom[N]) Ar << S.Lat[N];
+			if (S.Track[N]) Ar << S.Odo[N];
+		}
+		if (Bytes.Num() > 48 * 1024) Flush();
+	}
+	Untold.Reset();
+	Flush();
+}
+
+bool FSnowField::ApplyChanges(const TArray<uint8>& Bytes)
+{
+	constexpr int32 Side = 16, Limit = int32(WorldHalf / DirtyTile);
+	FMemoryReader Ar(Bytes);
+	while (Ar.Tell() < Ar.TotalSize())
+	{
+		int16 X = 0, Y = 0;
+		uint8 Last = 0;
+		Ar << X << Y << Last;
+		if (Ar.IsError() || X < -Limit || X >= Limit || Y < -Limit || Y >= Limit) return false;
+		Dirty.Add(FIntPoint(X, Y));
+		for (int32 I = 0; I <= Last; ++I)
+		{
+			uint8 C = 0, G = 0, K = 0, Pk = 0;
+			int16 D = 0, Lat = 0;
+			float Odo = 0;
+			Ar << C << D << G << K << Pk;
+			if (G) Ar << Lat;
+			if (K) Ar << Odo;
+			if (Ar.IsError() || !FMath::IsFinite(Odo)) return false;
+			int32 N;
+			FSnowPage& P = TouchPage(X * Side + C % Side, Y * Side + C / Side, N);
+			P.Depth[N] += D * 0.001f;
+			if (P.Depth[N] < 0)
+			{
+				P.Depth[N] = 0;      // both dug the same snow. The others hear about the correction.
+				if (bShared) Untold.Add(FIntPoint(X, Y));
+			}
+			P.Groom[N] = G / 255.f;
+			P.Track[N] = K / 255.f;
+			P.Pack[N] = Pk / 255.f;
+			if (G) P.Lat[N] = Lat * 0.001f;
+			if (K) P.Odo[N] = Odo;
+			if (!bShared) continue;
+			FSnowShared& S = ToldPage(LastKey, P);
+			S.Depth[N] += D * 0.001f;
+			S.Groom[N] = G;
+			S.Track[N] = K;
+			S.Pack[N] = Pk;
+			if (G) S.Lat[N] = Lat;
+			if (K) S.Odo[N] = Odo;
+		}
+	}
+	return true;
+}
+
+void FSnowField::Snapshot(FArchive& Ar)
+{
+	int32 Num = Pages.Num();
+	Ar << Num;
+	TArray<FIntPoint> Keys;
+	if (Ar.IsSaving()) Pages.GenerateKeyArray(Keys);
+	else
+	{
+		Pages.Reset();
+		LastKey = FIntPoint(MAX_int32, MAX_int32);
+		LastPage = nullptr;
+	}
+	// Layer by layer, which packs far better than cell by cell.
+	TArray<int16> Wide;
+	TArray<uint8> Thin;
+	TArray<float> Odo;
+	Wide.SetNumZeroed(FSnowPage::Num);
+	Thin.SetNumZeroed(FSnowPage::Num);
+	Odo.SetNumZeroed(FSnowPage::Num);
+	for (int32 K = 0; K < Num && !Ar.IsError(); ++K)
+	{
+		FIntPoint Key = Ar.IsSaving() ? Keys[K] : FIntPoint::ZeroValue;
+		Ar << Key;
+		TUniquePtr<FSnowPage> New = Ar.IsSaving() ? nullptr : MakePage(Key);
+		FSnowPage& P = New ? *New : *Pages[Key];
+		if (Ar.IsSaving()) for (int32 N = 0; N < FSnowPage::Num; ++N) Wide[N] = Milli(P.Depth[N] - P.Base[N]);
+		Ar.Serialize(Wide.GetData(), Wide.Num() * sizeof(int16));
+		if (New) for (int32 N = 0; N < FSnowPage::Num; ++N) P.Depth[N] = FMath::Max(0.f, P.Base[N] + Wide[N] * 0.001f);
+		for (float* Layer : { P.Groom, P.Track, P.Pack })
+		{
+			if (!New) for (int32 N = 0; N < FSnowPage::Num; ++N) Thin[N] = Byte(Layer[N]);
+			Ar.Serialize(Thin.GetData(), Thin.Num());
+			if (New) for (int32 N = 0; N < FSnowPage::Num; ++N) Layer[N] = Thin[N] / 255.f;
+		}
+		if (!New) for (int32 N = 0; N < FSnowPage::Num; ++N)
+		{
+			Wide[N] = P.Groom[N] > 0 ? Milli(P.Lat[N]) : 0;
+			Odo[N] = P.Track[N] > 0 ? P.Odo[N] : 0;
+		}
+		Ar.Serialize(Wide.GetData(), Wide.Num() * sizeof(int16));
+		Ar.Serialize(Odo.GetData(), Odo.Num() * sizeof(float));
+		if (!New) continue;
+		for (int32 N = 0; N < FSnowPage::Num; ++N) P.Lat[N] = Wide[N] * 0.001f;
+		FMemory::Memcpy(P.Odo, Odo.GetData(), sizeof(P.Odo));
+		Pages.Add(Key, MoveTemp(New));
 	}
 }

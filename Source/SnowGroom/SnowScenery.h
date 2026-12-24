@@ -19,6 +19,8 @@ public:
 
 	/** Topples trees within Radius (m). Returns how many fell. */
 	int32 Fell(const FVector2D& At, float Radius, const FVector2D& Push);
+	/** Called when trees come down, with what Fell was given. */
+	TFunction<void(const FVector2D&, float, const FVector2D&)> OnFelled;
 	/** Pushes At out of rocks, towers and buildings, and optionally tree trunks. Returns true on contact. */
 	bool Collide(FVector2D& At, float Radius, bool bTrees = false) const;
 

@@ -2,7 +2,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Groomer.h"
 #include "Skier.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowScenery.h"
 #include "SnowTerrain.h"
@@ -26,8 +26,8 @@ void AGroomer::ToggleRope()
 		return;
 	}
 	ASnowmobile& Me = Ride();
-	ASnowmobile& Other = bSkiing ? *Mode->Sled : static_cast<ASnowmobile&>(*Mode->Skier);
-	if (Me.bAir || ((bSkiing || bPartner) && Mode->Skier->Fallen()))
+	ASnowmobile& Other = bSkiing ? *MySled : static_cast<ASnowmobile&>(*MySkis);
+	if (Me.bAir || ((bSkiing || bPartner) && MySkis->Fallen()))
 	{
 		Say(TEXT("Wait until everyone is on their feet"));
 		return;
@@ -49,7 +49,7 @@ void AGroomer::ToggleRope()
 	bRope = bPartner = true;
 	bOnTrail = false;
 	TowPace = FMath::Clamp(Me.Speed(), 8.f, TopPace);
-	TowYaw = Mode->Sled->Yaw;
+	TowYaw = MySled->Yaw;
 	DriverStuck = 0;
 	Say(bSkiing ? TEXT("Skijoring - W and S tell the driver faster or slower, A/D carve, G lets go") : TEXT("Skijoring - a friend is on the rope behind you, G lets go"));
 }
@@ -58,8 +58,8 @@ void AGroomer::DropRope(const TCHAR* Why)
 {
 	bRope = bOnTrail = false;
 	TowPace = 0;
-	const ASnowmobile& S = *Mode->Sled;
-	const ASkier& K = *Mode->Skier;
+	const ASnowmobile& S = *MySled;
+	const ASkier& K = *MySkis;
 	UE_LOG(LogTemp, Display, TEXT("Rope dropped: %s (%.1f m, sled %.1f m/s, skis %.1f m/s at %.0f degrees, at %.1f %.1f)"), Why, FVector2D::Distance(S.Pos, K.Pos), S.Speed(), K.Speed(), FMath::FindDeltaAngleDegrees(K.Yaw, YawTo(S.Pos - K.Pos)), K.Pos.X, K.Pos.Y);
 	Say(Why);
 }
@@ -68,7 +68,7 @@ void AGroomer::EndTow()
 {
 	bRope = bPartner = bOnTrail = false;
 	TowPace = DriverThrottle = DriverSteer = 0;
-	Mode->Sled->bStepsGrains = Mode->Skier->bStepsGrains = true;
+	MySled->bStepsGrains = MySkis->bStepsGrains = true;
 }
 
 void AGroomer::KeepOff(ASnowmobile& R) const
@@ -82,7 +82,7 @@ void AGroomer::KeepOff(ASnowmobile& R) const
 
 void AGroomer::SteerDriver(float Dt)
 {
-	const ASnowmobile& S = *Mode->Sled;
+	const ASnowmobile& S = *MySled;
 	const float V = S.Speed();
 	const bool bWas = bOnTrail;
 	bOnTrail = false;
@@ -104,7 +104,7 @@ void AGroomer::SteerDriver(float Dt)
 	}
 	if (!bOnTrail)
 	{
-		if (!Mode->Skier->bAir) TowYaw += SledSteer * 24 * Dt;
+		if (!MySkis->bAir) TowYaw += SledSteer * 24 * Dt;
 		TowYaw = S.Yaw + FMath::Clamp(FMath::FindDeltaAngleDegrees(S.Yaw, TowYaw), -60.f, 60.f);
 	}
 
@@ -147,8 +147,8 @@ void AGroomer::SteerDriver(float Dt)
 
 void AGroomer::DriveTow(float Dt)
 {
-	ASnowmobile& S = *Mode->Sled;
-	ASkier& K = *Mode->Skier;
+	ASnowmobile& S = *MySled;
+	ASkier& K = *MySkis;
 	const FVector2D Line = S.Pos - K.Pos;
 	const float Dist = Line.Size(), Closing = (K.Vel - S.Vel) | Line.GetSafeNormal();
 	float SkiGas, SkiTurn = bSkiing ? SledSteer : 0;
@@ -218,9 +218,9 @@ void AGroomer::DrawRope()
 {
 	Rope->SetVisibility(bRope);
 	if (!bRope) return;
-	const FVector A = Mode->Sled->Hitch(), B = Mode->Skier->Handle();
+	const FVector A = MySled->Hitch(), B = MySkis->Handle();
 	// Slack hangs down, as far as the snow.
-	const double Span = FVector::Distance(A, B), Sag = FMath::Sqrt(0.375 * Span * FMath::Max(0.0, RopeLength - FVector2D::Distance(Mode->Sled->Pos, Mode->Skier->Pos))) + 0.05;
+	const double Span = FVector::Distance(A, B), Sag = FMath::Sqrt(0.375 * Span * FMath::Max(0.0, RopeLength - FVector2D::Distance(MySled->Pos, MySkis->Pos))) + 0.05;
 	auto At = [&](int32 I)
 	{
 		const double T = double(I) / RopeParts;

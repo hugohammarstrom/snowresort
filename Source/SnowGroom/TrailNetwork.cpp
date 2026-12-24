@@ -212,10 +212,31 @@ bool ATrailNetwork::DeleteNearest(const FVector2D& At)
 {
 	const int32 I = Nearest(At, 60);
 	if (I == INDEX_NONE) return false;
+	RemoveTrail(I);
+	return true;
+}
+
+void ATrailNetwork::RemoveTrail(int32 I)
+{
 	if (bRecording && I == Trails.Num() - 1) bRecording = false;
 	Trails.RemoveAt(I);
 	RebuildPoles();
-	return true;
+}
+
+int32 ATrailNetwork::SetTrail(const FTrail& T)
+{
+	int32 I = Trails.IndexOfByPredicate([&](const FTrail& O) { return O.Id == T.Id; });
+	if (I == INDEX_NONE)
+	{
+		I = bRecording ? Trails.Num() - 1 : Trails.Num();   // the one being drawn here stays last
+		Trails.InsertDefaulted(I);
+		Counter = FMath::Max(Counter, Trails.Num());        // so the next name is a new one
+	}
+	Trails[I] = T;
+	Trails[I].bOpen = true;
+	Measure(Trails[I]);
+	RebuildPoles();
+	return I;
 }
 
 void ATrailNetwork::Measure(FTrail& T) const

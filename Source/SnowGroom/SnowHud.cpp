@@ -7,7 +7,7 @@
 #include "Rendering/DrawElements.h"
 #include "Skier.h"
 #include "Walker.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowPark.h"
 #include "SnowScenery.h"
@@ -21,6 +21,8 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Input/HittestGrid.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "EngineUtils.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -44,7 +46,7 @@ namespace
 		return F;
 	}
 	/** The HUD can outlive the world, or the groomer's link to it, by a frame. */
-	bool Alive(const TWeakObjectPtr<ASnowGameMode>& W) { return W.IsValid() && W->Groomer && W->Groomer->Ready(); }
+	bool Alive(const TWeakObjectPtr<ASnowGameState>& W) { return W.IsValid() && W->Groomer && W->Groomer->Ready(); }
 	using FText_ = TAttribute<FText>;
 	FText T(const FString& S) { return FText::FromString(S); }
 	TSharedRef<STextBlock> Txt(FText_ A, int32 Size, FLinearColor C = Ink, bool bBold = true) { return SNew(STextBlock).Text(A).Font(Font(Size, bBold)).ColorAndOpacity(C); }
@@ -160,7 +162,7 @@ public:
 	SLATE_BEGIN_ARGS(SSnowOverlay) {}
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments&, ASnowGameMode* InMode)
+	void Construct(const FArguments&, ASnowGameState* InMode)
 	{
 		Mode = InMode;
 		SetVisibility(EVisibility::HitTestInvisible);
@@ -323,6 +325,17 @@ public:
 						FMath::Abs(Cm) < 8 ? FLinearColor(0.25f, 0.9f, 0.35f) : Cm > 0 ? FLinearColor(0.35f, 0.68f, 1) : FLinearColor(1, 0.35f, 0.25f), L + 1);
 				}
 		}
+		if (!Cat.bMap && PC && Mode->Networked())
+		{
+			const float Scale = FMath::Max(0.01f, UWidgetLayoutLibrary::GetViewportScale(PC));
+			for (TActorIterator<AGroomer> It(Mode->GetWorld()); It; ++It)
+			{
+				FVector2D S;
+				if (*It == &Cat || !It->Ready() || !PC->ProjectWorldLocationToScreen((It->Here3() + FVector(0, 0, It->bRiding ? 2.5 : 4.2)) * 100, S, true)) continue;
+				const double D = FVector2D::Distance(It->Here(), Cat.Eye());
+				Label(S / Scale, D < 60 ? It->PlayerName() : FString::Printf(TEXT("%s  %.0f m"), *It->PlayerName(), D), 12, FLinearColor(0.35f, 0.85f, 1), L + 1);
+			}
+		}
 		if (!Cat.bMap) return L + 3;
 
 		const double M = FMath::Min(Size.X, Size.Y) * 0.86;
@@ -347,7 +360,7 @@ public:
 			Line({ P - FVector2D(2.5, 0), P + FVector2D(2.5, 0) }, Lp.bLit ? FLinearColor(1, 0.8f, 0.2f) : Ink, 5, L + 9);
 		}
 		if (Cat.bRiding) Label(On(Cat.Pos), TEXT("GROOMER"), 8, FLinearColor(1, 0.85f, 0.3f), L + 9);
-		if (Mode->Sled->bOut && Cat.Vehicle() != AGroomer::EVehicle::Snowmobile) Label(On(Mode->Sled->Pos), TEXT("SLED"), 8, FLinearColor(1, 0.85f, 0.3f), L + 9);
+		if (Cat.MySled->bOut && Cat.Vehicle() != AGroomer::EVehicle::Snowmobile) Label(On(Cat.MySled->Pos), TEXT("SLED"), 8, FLinearColor(1, 0.85f, 0.3f), L + 9);
 		for (const FSnowCannon& Cn : Mode->Gear->Cannons) Label(On(Cn.Pos), TEXT("CANNON"), 8, Cn.bOn ? FLinearColor(0.3f, 0.8f, 1) : FLinearColor::White, L + 9);
 		for (const FGradeLine& Ln : Mode->Park->Lines)
 		{
@@ -356,6 +369,14 @@ public:
 			Line(P, FLinearColor(1, 0.2f, 0.6f), 2.5f, L + 8);
 		}
 		for (const FSnowDesign& D : Mode->Park->Designs) Label(On(D.Origin), D.Name(), 9, FLinearColor(1, 0.55f, 0.1f), L + 9);
+		for (TActorIterator<AGroomer> It(Mode->GetWorld()); It; ++It)
+		{
+			if (*It == &Cat || !It->Ready()) continue;
+			const FVector2D P = On(It->Here());
+			Line({ P - FVector2D(5, 0), P + FVector2D(5, 0) }, Ink, 13, L + 10);
+			Line({ P - FVector2D(3.5, 0), P + FVector2D(3.5, 0) }, FLinearColor(0.1f, 0.65f, 1), 8, L + 11);
+			Label(P + FVector2D(0, 7), It->PlayerName(), 9, FLinearColor(0.35f, 0.85f, 1), L + 11);
+		}
 		const FVector2D C = On(Cat.Here());
 		const double A = FMath::DegreesToRadians(-Cat.HereYaw());
 		const FVector2D F(FMath::Cos(A), FMath::Sin(A)), R(-F.Y, F.X);
@@ -368,7 +389,7 @@ public:
 
 private:
 	static constexpr int32 N = 768;
-	TWeakObjectPtr<ASnowGameMode> Mode;
+	TWeakObjectPtr<ASnowGameState> Mode;
 	TStrongObjectPtr<UTexture2D> Map;
 	FSlateBrush MapBrush;
 	// The map is drawn with +Y (the summit) up.
@@ -404,14 +425,14 @@ public:
 	}
 };
 
-using FMakeButton = TFunction<TSharedRef<SWidget>(FText_, const TCHAR*, TFunction<void(AGroomer&, ASnowGameMode&)>, TFunction<bool(const AGroomer&, ASnowGameMode&)>)>;
+using FMakeButton = TFunction<TSharedRef<SWidget>(FText_, const TCHAR*, TFunction<void(AGroomer&, ASnowGameState&)>, TFunction<bool(const AGroomer&, ASnowGameState&)>)>;
 
-static TSharedRef<SWidget> MakeTitle(ASnowGameMode* Mode, FMakeButton Button)
+static TSharedRef<SWidget> MakeTitle(ASnowGameState* Mode, FMakeButton Button)
 {
-	TWeakObjectPtr<ASnowGameMode> W = Mode;
-	auto Never = [](const AGroomer&, ASnowGameMode&) { return false; };
-	TArray<ASnowGameMode::FSite> Sites = Mode->Sites();
-	if (!Sites.ContainsByPredicate([&](const ASnowGameMode::FSite& S) { return S.Name == Mode->Site; })) Sites.Insert({ Mode->Site, TEXT("new"), FDateTime::UtcNow() }, 0);
+	TWeakObjectPtr<ASnowGameState> W = Mode;
+	auto Never = [](const AGroomer&, ASnowGameState&) { return false; };
+	TArray<ASnowGameState::FSite> Sites = Mode->Sites();
+	if (!Sites.ContainsByPredicate([&](const ASnowGameState::FSite& S) { return S.Name == Mode->Site; })) Sites.Insert({ Mode->Site, TEXT("new"), FDateTime::UtcNow() }, 0);
 	TSharedRef<FString> Chosen = MakeShared<FString>(Mode->Site);
 
 	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
@@ -421,7 +442,7 @@ static TSharedRef<SWidget> MakeTitle(ASnowGameMode* Mode, FMakeButton Button)
 		TSharedRef<SWidget> Entry = SNullWidget::NullWidget;
 		if (bHas)
 		{
-			const ASnowGameMode::FSite S = Sites[I];
+			const ASnowGameState::FSite S = Sites[I];
 			auto Pen = TAttribute<FSlateColor>::CreateLambda([Chosen, S] { return FSlateColor(*Chosen == S.Name ? Accent : Ink); });
 			Entry = SNew(SButton).ButtonStyle(&Bare()).ClickMethod(EButtonClickMethod::MouseDown).IsFocusable(false).ContentPadding(0).OnClicked_Lambda([Chosen, S] { *Chosen = S.Name; return FReply::Handled(); })
 				[SNew(SBorder).BorderImage(TAttribute<const FSlateBrush*>::CreateLambda([Chosen, S]() -> const FSlateBrush* { static const FSlateRoundedBoxBrush Ring(Clear, 13.f, Accent, 2.f), None(Clear, 13.f); return *Chosen == S.Name ? &Ring : &None; })).Padding(FMargin(12, 3))
@@ -440,12 +461,24 @@ static TSharedRef<SWidget> MakeTitle(ASnowGameMode* Mode, FMakeButton Button)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 10)[Rule()]
 		+ SVerticalBox::Slot().AutoHeight()[Typed(T(TEXT("Snow to push, runs to groom, jumps to build.")), 10)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 2)[SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(1.4f).Padding(0, 0, 8, 0)[Button(T(TEXT("Start grooming")), TEXT("Play"), [Chosen](AGroomer& G, ASnowGameMode& M)
+			+ SHorizontalBox::Slot().FillWidth(1.4f).Padding(0, 0, 8, 0)[Button(T(TEXT("Start grooming")), TEXT("Play"), [Chosen](AGroomer& G, ASnowGameState& M)
 				{
 					if (*Chosen == M.Site) G.bMenu = false;
 					else M.OpenSite(*Chosen);
-				}, [](const AGroomer&, ASnowGameMode&) { return true; })]
-			+ SHorizontalBox::Slot().FillWidth(1)[Button(T(TEXT("New mountain")), TEXT("NewSite"), [](AGroomer&, ASnowGameMode& M) { M.NewSite(); }, Never)]];
+				}, [](const AGroomer&, ASnowGameState&) { return true; })]
+			+ SHorizontalBox::Slot().FillWidth(1)[Button(T(TEXT("New mountain")), TEXT("NewSite"), [](AGroomer&, ASnowGameState& M) { M.NewSite(); }, Never)]];
+
+	TSharedRef<SEditableTextBox> Where = SNew(SEditableTextBox).Text(T(ASnowGameState::LastHost())).HintText(T(TEXT("192.168.1.20"))).Font(FCoreStyle::GetDefaultFontStyle("Mono", 11))
+		.OnTextCommitted_Lambda([W](const FText& Text, ETextCommit::Type How) { if (How == ETextCommit::OnEnter && Alive(W)) W->Join(Text.ToString()); });
+	TSharedRef<SWidget> Friends = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(T(TEXT("RIDE ALONG"))).Font(Font(12, true, 40)).ColorAndOpacity(Ink)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 6)[Rule()]
+		+ SVerticalBox::Slot().AutoHeight()[Typed(T(TEXT("The address on your friend's pause menu:")), 9)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.7f).Padding(0, 0, 8, 0)[Where]
+			+ SHorizontalBox::Slot().FillWidth(1)[Button(T(TEXT("Join")), TEXT("Join"), [Where](AGroomer&, ASnowGameState& M) { M.Join(Where->GetText().ToString()); }, Never)]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[SNew(SBox).Visibility(TAttribute<EVisibility>::CreateLambda([] { return ASnowGameState::Notice.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible; }))
+			[SNew(STextBlock).Text(FText_::CreateLambda([] { return T(ASnowGameState::Notice); })).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Mono", 9)).ColorAndOpacity(Accent)]];
 
 	return SNew(SOverlay).Visibility(TAttribute<EVisibility>::CreateLambda([W] { return Alive(W) && W->Groomer->bMenu ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; }))
 		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(36, 26)[SNew(SBox).RenderTransformPivot(FVector2D(0.5, 0.5)).RenderTransform(FSlateRenderTransform(FQuat2D(FMath::DegreesToRadians(-3.f))))[SNew(SBanner)]]
@@ -453,21 +486,22 @@ static TSharedRef<SWidget> MakeTitle(ASnowGameMode* Mode, FMakeButton Button)
 			+ SOverlay::Slot()[Bezelled(T(TEXT("MOUNTAINS")), List, 440, 0.8f)]
 			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(0, -18, 0, 0)[SNew(SBox).WidthOverride(120).HeightOverride(34)[SNew(SBorder).BorderImage(&White).BorderBackgroundColor(FLinearColor(0.16f, 0.16f, 0.17f)).Padding(FMargin(12, 12, 12, 16))[Rule(4, FLinearColor(0.05f, 0.05f, 0.055f))]]]]
 		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(0, 0, 250, 60)[Paper(Ticket, 500, -1.1f, Manila)]
-		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(36, 0, 0, 30)[Paper(Button(T(TEXT("Quit")), TEXT("TitleQuit"), [](AGroomer&, ASnowGameMode& M) { UKismetSystemLibrary::QuitGame(&M, M.GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false); }, Never), 130, 1.2f)];
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(210, 0, 0, 30)[Paper(Friends, 380, 0.8f)]
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(36, 0, 0, 30)[Paper(Button(T(TEXT("Quit")), TEXT("TitleQuit"), [](AGroomer&, ASnowGameState& M) { UKismetSystemLibrary::QuitGame(&M, M.GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false); }, Never), 130, 1.2f)];
 }
 
-TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
+TSharedRef<SWidget> MakeSnowHud(ASnowGameState* Mode)
 {
 	using ETool = AGroomer::ETool;
 	using EPick = AGroomer::EPick;
 	using EAct = AGroomer::EAct;
-	using FTest = TFunction<bool(const AGroomer&, ASnowGameMode&)>;
-	using FDo = TFunction<void(AGroomer&, ASnowGameMode&)>;
-	TWeakObjectPtr<ASnowGameMode> W = Mode;
+	using FTest = TFunction<bool(const AGroomer&, ASnowGameState&)>;
+	using FDo = TFunction<void(AGroomer&, ASnowGameState&)>;
+	TWeakObjectPtr<ASnowGameState> W = Mode;
 	Buttons.Reset();
 
 	// Every readout is a live binding, guarded because Slate can outlive the world by a frame.
-	auto Bind = [W](TFunction<FString(const AGroomer&, ASnowGameMode&)> Fn)
+	auto Bind = [W](TFunction<FString(const AGroomer&, ASnowGameState&)> Fn)
 	{
 		return FText_::CreateLambda([W, Fn] { return Alive(W) ? T(Fn(*W->Groomer, *W)) : FText::GetEmpty(); });
 	};
@@ -486,7 +520,7 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 			return FReply::Handled();
 		});
 	};
-	auto Never = [](const AGroomer&, ASnowGameMode&) { return false; };
+	auto Never = [](const AGroomer&, ASnowGameState&) { return false; };
 
 	// A slot in a tool strip: icon over a name; the one in hand pops up as a white card. Number 0 means no shortcut digit.
 	auto Slot = [=](int32 Number, const TCHAR* Name, const TCHAR* Lines, const TCHAR* Tip, FDo Do, FTest On) -> TSharedRef<SWidget>
@@ -527,7 +561,7 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 	auto Cap = [=](const TCHAR* Keys, const TCHAR* Pad)
 	{
 		return SNew(SBorder).BorderImage(&BoxOff).Padding(FMargin(5, 1))[SNew(STextBlock).Font(Font(8)).ColorAndOpacity(Faint)
-			.Text(Bind([K = FString(Keys), P = FString(Pad)](const AGroomer& G, ASnowGameMode&) { return G.bPad ? P : K; }))];
+			.Text(Bind([K = FString(Keys), P = FString(Pad)](const AGroomer& G, ASnowGameState&) { return G.bPad ? P : K; }))];
 	};
 	auto Gauge = [W](TFunction<float(const AGroomer&)> At)
 	{
@@ -551,37 +585,37 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 	auto Side = [](int32 D) { return D ? FString::Printf(TEXT("%d° %s"), FMath::Abs(D), D > 0 ? TEXT("right") : TEXT("left")) : FString(TEXT("level")); };
 
 	TSharedRef<SWidget> Cat = SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight()[Read(TEXT("SPEED"), Line({ Step(1), Step(2), Step(3) }), Bind([](const AGroomer& G, ASnowGameMode&) { return G.bSlipping ? FString(TEXT("SLIPPING")) : FString::Printf(TEXT("%.1f m/s"), FMath::Abs(G.Speed)); }), Cap(TEXT("Z"), TEXT("PAD UP/DN")))]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("BLADE"), Gauge([](const AGroomer& G) { return (G.BladeLift + 0.35f) / 1.45f; }), Bind([](const AGroomer& G, ASnowGameMode&) { return G.bGuided ? FString(TEXT("GUIDED")) : FString::Printf(TEXT("%+.0f cm"), G.BladeLift * 100); }), Cap(TEXT("R  V"), TEXT("RB  LB")))]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("ANGLE"), Gauge([](const AGroomer& G) { return G.BladeAngle / AGroomer::MaxAngle * 0.5f + 0.5f; }), Bind([Side](const AGroomer& G, ASnowGameMode&) { const int32 D = FMath::RoundToInt(G.BladeAngle); return D ? Side(D) : FString(TEXT("straight")); }), Cap(TEXT("Q  E"), TEXT("PAD L/R")))]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("TILT"), Gauge([](const AGroomer& G) { return -G.BladeTilt / AGroomer::MaxTilt * 0.5f + 0.5f; }), Bind([Side](const AGroomer& G, ASnowGameMode&) { return Side(FMath::RoundToInt(FMath::RadiansToDegrees(FMath::Atan(-G.BladeTilt)))); }), Cap(TEXT("SHIFT Q E"), TEXT("B + L/R")))]
+		+ SVerticalBox::Slot().AutoHeight()[Read(TEXT("SPEED"), Line({ Step(1), Step(2), Step(3) }), Bind([](const AGroomer& G, ASnowGameState&) { return G.bSlipping ? FString(TEXT("SLIPPING")) : FString::Printf(TEXT("%.1f m/s"), FMath::Abs(G.Speed)); }), Cap(TEXT("Z"), TEXT("PAD UP/DN")))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("BLADE"), Gauge([](const AGroomer& G) { return (G.BladeLift + 0.35f) / 1.45f; }), Bind([](const AGroomer& G, ASnowGameState&) { return G.bGuided ? FString(TEXT("GUIDED")) : FString::Printf(TEXT("%+.0f cm"), G.BladeLift * 100); }), Cap(TEXT("R  V"), TEXT("RB  LB")))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("ANGLE"), Gauge([](const AGroomer& G) { return G.BladeAngle / AGroomer::MaxAngle * 0.5f + 0.5f; }), Bind([Side](const AGroomer& G, ASnowGameState&) { const int32 D = FMath::RoundToInt(G.BladeAngle); return D ? Side(D) : FString(TEXT("straight")); }), Cap(TEXT("Q  E"), TEXT("PAD L/R")))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("TILT"), Gauge([](const AGroomer& G) { return -G.BladeTilt / AGroomer::MaxTilt * 0.5f + 0.5f; }), Bind([Side](const AGroomer& G, ASnowGameState&) { return Side(FMath::RoundToInt(FMath::RadiansToDegrees(FMath::Atan(-G.BladeTilt)))); }), Cap(TEXT("SHIFT Q E"), TEXT("B + L/R")))]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("LEVEL"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("X"), TEXT("X")))]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("TILLER"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameMode&) { return FString(G.bTiller ? TEXT("DOWN") : TEXT("up")); }), Cap(TEXT("T"), TEXT("A")))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("TILLER"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameState&) { return FString(G.bTiller ? TEXT("DOWN") : TEXT("up")); }), Cap(TEXT("T"), TEXT("A")))]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[Read(TEXT("LOAD"),
 			SNew(SBox).HeightOverride(9)[SNew(SOverlay)
 				+ SOverlay::Slot()[SNew(SBorder).BorderImage(&BarBack)]
 				+ SOverlay::Slot()[SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().FillWidth(TAttribute<float>::CreateLambda([W] { return Alive(W) ? FMath::Clamp(W->Groomer->Load / AGroomer::BladeCapacity, 0.f, 1.f) : 0.f; }))[SNew(SBorder).BorderImage(&BarFill)]
 					+ SHorizontalBox::Slot().FillWidth(TAttribute<float>::CreateLambda([W] { return Alive(W) ? 1 - FMath::Clamp(W->Groomer->Load / AGroomer::BladeCapacity, 0.f, 1.f) : 1.f; }))]],
-			Bind([](const AGroomer& G, ASnowGameMode&) { return FString::Printf(TEXT("%.1f m³"), G.Load); }), SNullWidget::NullWidget)]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 7, 0, 0)[Txt(Bind([](const AGroomer& G, ASnowGameMode& M) {
+			Bind([](const AGroomer& G, ASnowGameState&) { return FString::Printf(TEXT("%.1f m³"), G.Load); }), SNullWidget::NullWidget)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 7, 0, 0)[Txt(Bind([](const AGroomer& G, ASnowGameState& M) {
 			return FString::Printf(TEXT("%.0f m   %+.0f°   %s%s"), G.Height(), G.PitchDeg, G.Powder > 0.6f ? TEXT("powder") : G.Powder > 0.2f ? TEXT("soft snow") : TEXT("packed snow"), G.bWinch ? *FString::Printf(TEXT("   winch %.0f m"), G.WinchLength) : TEXT("")); }), 9, Faint)];
 
 	TSharedRef<SWidget> RidePanel = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()[SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().AutoWidth()[Txt(Bind([](const AGroomer& G, ASnowGameMode&) { return FString::Printf(TEXT("%.0f"), G.Ride().Speed() * 3.6f); }), 28)]
+			+ SHorizontalBox::Slot().AutoWidth()[Txt(Bind([](const AGroomer& G, ASnowGameState&) { return FString::Printf(TEXT("%.0f"), G.Ride().Speed() * 3.6f); }), 28)]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom).Padding(6, 0, 0, 5)[Txt(T(TEXT("km/h")), 12)]
-			+ SHorizontalBox::Slot().FillWidth(1).HAlign(HAlign_Right).VAlign(VAlign_Center)[Txt(Bind([](const AGroomer& G, ASnowGameMode& M) { return FString(G.bSkiing && M.Skier->Fallen() ? TEXT("WIPEOUT") : G.Ride().bAir ? TEXT("AIRBORNE") : TEXT("")); }), 12, Accent)]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return !G.bWalking; }))[Txt(Bind([](const AGroomer& G, ASnowGameMode&) { return FString::Printf(TEXT("last jump %.0f m   best %.0f m"), G.Ride().JumpTime > 0.45f ? G.Ride().JumpLength : 0.f, G.Ride().BestJump); }), 11)]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return G.bSkiing || G.bWalking; }))[Read(TEXT("JUMP"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("SPACE"), TEXT("A")))]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return !G.bWalking; }))[Read(TEXT("ROPE"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameMode&) { return FString(G.bRope ? TEXT("let go") : G.bSkiing ? TEXT("skijoring") : TEXT("tow skier")); }), Cap(TEXT("G"), TEXT("X")))]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return G.bSkiing && G.bRope; }))[Read(TEXT("DRIVER"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameMode&) { return FString::Printf(TEXT("%.0f km/h"), G.TowPace * 3.6f); }), Cap(TEXT("W  S"), TEXT("RT  LT")))]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return G.bWalking; }))[Read(TEXT("RUN"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("SHIFT"), TEXT("X")))]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return G.bWalking && G.Within() != AGroomer::EVehicle::Foot; }))[Read(TEXT("GET IN"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameMode&) { return FString(G.Within() == AGroomer::EVehicle::Groomer ? TEXT("groomer") : TEXT("snowmobile")); }), Cap(TEXT("F"), TEXT("Y")))]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameMode&) { return G.bSkiing; }))[Small(T(TEXT("Lift to top")), TEXT("Lift"), [](AGroomer& G, ASnowGameMode&) { G.RideLift(); }, Never)]];
+			+ SHorizontalBox::Slot().FillWidth(1).HAlign(HAlign_Right).VAlign(VAlign_Center)[Txt(Bind([](const AGroomer& G, ASnowGameState& M) { return FString(G.bSkiing && G.MySkis->Fallen() ? TEXT("WIPEOUT") : G.Ride().bAir ? TEXT("AIRBORNE") : TEXT("")); }), 12, Accent)]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return !G.bWalking; }))[Txt(Bind([](const AGroomer& G, ASnowGameState&) { return FString::Printf(TEXT("last jump %.0f m   best %.0f m"), G.Ride().JumpTime > 0.45f ? G.Ride().JumpLength : 0.f, G.Ride().BestJump); }), 11)]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return G.bSkiing || G.bWalking; }))[Read(TEXT("JUMP"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("SPACE"), TEXT("A")))]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return !G.bWalking; }))[Read(TEXT("ROPE"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameState&) { return FString(G.bRope ? TEXT("let go") : G.bSkiing ? TEXT("skijoring") : TEXT("tow skier")); }), Cap(TEXT("G"), TEXT("X")))]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return G.bSkiing && G.bRope; }))[Read(TEXT("DRIVER"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameState&) { return FString::Printf(TEXT("%.0f km/h"), G.TowPace * 3.6f); }), Cap(TEXT("W  S"), TEXT("RT  LT")))]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return G.bWalking; }))[Read(TEXT("RUN"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("SHIFT"), TEXT("X")))]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return G.bWalking && G.Within() != AGroomer::EVehicle::Foot; }))[Read(TEXT("GET IN"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameState&) { return FString(G.Within() == AGroomer::EVehicle::Groomer ? TEXT("groomer") : TEXT("snowmobile")); }), Cap(TEXT("F"), TEXT("Y")))]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameState&) { return G.bSkiing; }))[Small(T(TEXT("Lift to top")), TEXT("Lift"), [](AGroomer& G, ASnowGameState&) { G.RideLift(); }, Never)]];
 
 	TSharedRef<SWidget> FlyPanel = SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight()[Read(TEXT("HEIGHT"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameMode&) { return FString::Printf(TEXT("%.0f m"), G.FlyHeight); }), Cap(TEXT("E  Q"), TEXT("RT  LT")))]
+		+ SVerticalBox::Slot().AutoHeight()[Read(TEXT("HEIGHT"), SNullWidget::NullWidget, Bind([](const AGroomer& G, ASnowGameState&) { return FString::Printf(TEXT("%.0f m"), G.FlyHeight); }), Cap(TEXT("E  Q"), TEXT("RT  LT")))]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("FLY"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("W A S D"), TEXT("STICK")))]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("FASTER"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("SHIFT"), TEXT("LB")))]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Read(TEXT("LAND"), SNullWidget::NullWidget, T(TEXT("")), Cap(TEXT("B"), TEXT("B KEY")))];
@@ -595,34 +629,34 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 		return I == INDEX_NONE ? nullptr : &Mode->Trails->Trails[I];
 	};
 	TSharedRef<SWidget> Trail = SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight()[Txt(Bind([Focus](const AGroomer& G, ASnowGameMode&) { const FTrail* F = Focus(G); return F ? F->Name : FString(); }), 16)]
+		+ SVerticalBox::Slot().AutoHeight()[Txt(Bind([Focus](const AGroomer& G, ASnowGameState&) { const FTrail* F = Focus(G); return F ? F->Name : FString(); }), 16)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)[SNew(STextBlock).Font(Font(11))
 			.ColorAndOpacity(TAttribute<FSlateColor>::CreateLambda([W, Focus] { const FTrail* F = Alive(W) ? Focus(*W->Groomer) : nullptr; return FSlateColor(F ? ATrailNetwork::Color(F->Grade) : Ink); }))
-			.Text(Bind([Focus](const AGroomer& G, ASnowGameMode&) { const FTrail* F = Focus(G); return F ? FString::Printf(TEXT("%s   max %.0f°"), ATrailNetwork::GradeName(F->Grade), F->Steepest) : FString(); }))]
-		+ SVerticalBox::Slot().AutoHeight()[Txt(Bind([Focus](const AGroomer& G, ASnowGameMode&) { const FTrail* F = Focus(G); return F ? FString::Printf(TEXT("%.0f m long   %.0f m drop\n%.0f m wide   %.0f%% groomed"), F->Length, F->Drop, F->Plan, F->Coverage * 100) : FString(); }), 11)]
+			.Text(Bind([Focus](const AGroomer& G, ASnowGameState&) { const FTrail* F = Focus(G); return F ? FString::Printf(TEXT("%s   max %.0f°"), ATrailNetwork::GradeName(F->Grade), F->Steepest) : FString(); }))]
+		+ SVerticalBox::Slot().AutoHeight()[Txt(Bind([Focus](const AGroomer& G, ASnowGameState&) { const FTrail* F = Focus(G); return F ? FString::Printf(TEXT("%.0f m long   %.0f m drop\n%.0f m wide   %.0f%% groomed"), F->Length, F->Drop, F->Plan, F->Coverage * 100) : FString(); }), 11)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[Line({
-			Small(T(TEXT("Narrower")), TEXT("Narrower"), [](AGroomer& G, ASnowGameMode&) { G.WidenTrail(-4); }, Never),
-			Small(T(TEXT("Wider")), TEXT("Wider"), [](AGroomer& G, ASnowGameMode&) { G.WidenTrail(4); }, Never) })]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameMode& M) { return !M.Trails->Active(); }))[Line({
-			Small(Bind([](const AGroomer& G, ASnowGameMode&) { return FString(G.Editing() ? TEXT("Done") : TEXT("Edit")); }), TEXT("EditTrail"), [](AGroomer& G, ASnowGameMode&) { G.EditTrail(G.TrailHere()); }, [](const AGroomer& G, ASnowGameMode&) { return G.Editing(); }),
-			Small(T(TEXT("Undo")), TEXT("UndoEdit"), [](AGroomer& G, ASnowGameMode&) { G.UndoEdit(); }, Never) })]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameMode& M) { return !M.Trails->Active(); }))[Small(T(TEXT("Clear the trees")), TEXT("ClearTrees"), [](AGroomer& G, ASnowGameMode&) { G.ClearTrail(G.TrailHere()); }, Never)]]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[Small(T(TEXT("Close trail")), TEXT("CloseTrail"), [](AGroomer& G, ASnowGameMode& M) { G.bDrawingTrail = false; const int32 I = G.TrailHere(); if (I == INDEX_NONE) return; if (G.Editing()) G.SetTool(AGroomer::ETool::None); M.Trails->DeleteNearest(M.Trails->Trails[I].Path[0]); }, Never)];
+			Small(T(TEXT("Narrower")), TEXT("Narrower"), [](AGroomer& G, ASnowGameState&) { G.WidenTrail(-4); }, Never),
+			Small(T(TEXT("Wider")), TEXT("Wider"), [](AGroomer& G, ASnowGameState&) { G.WidenTrail(4); }, Never) })]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameState& M) { return !M.Trails->Active(); }))[Line({
+			Small(Bind([](const AGroomer& G, ASnowGameState&) { return FString(G.Editing() ? TEXT("Done") : TEXT("Edit")); }), TEXT("EditTrail"), [](AGroomer& G, ASnowGameState&) { G.EditTrail(G.TrailHere()); }, [](const AGroomer& G, ASnowGameState&) { return G.Editing(); }),
+			Small(T(TEXT("Undo")), TEXT("UndoEdit"), [](AGroomer& G, ASnowGameState&) { G.UndoEdit(); }, Never) })]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameState& M) { return !M.Trails->Active(); }))[Small(T(TEXT("Clear the trees")), TEXT("ClearTrees"), [](AGroomer& G, ASnowGameState&) { G.ClearTrail(G.TrailHere()); }, Never)]]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)[Small(T(TEXT("Close trail")), TEXT("CloseTrail"), [](AGroomer& G, ASnowGameState& M) { G.bDrawingTrail = false; const int32 I = G.TrailHere(); if (I == INDEX_NONE) return; if (G.Editing()) G.SetTool(AGroomer::ETool::None); M.Trails->DeleteNearest(M.Trails->Trails[I].Path[0]); }, Never)];
 
 	// ---- Options for the tool in hand
-	auto ToolIs = [](ETool K) { return [K](const AGroomer& G, ASnowGameMode&) { return G.Tool == K && !G.bMap; }; };
-	auto Shape = [=](const TCHAR* Name, EFeature K) { return Small(T(Name), Name, [K](AGroomer&, ASnowGameMode& M) { FSnowDesign& D = M.Park->Preview; if (D.Kind == K) D.bMirror = !D.bMirror; D.Kind = K; }, [K](const AGroomer&, ASnowGameMode& M) { return M.Park->Preview.Kind == K; }); };
-	auto Size = [=](const TCHAR* Name, int32 S) { return Small(T(Name), Name, [S](AGroomer&, ASnowGameMode& M) { M.Park->Preview.Size = S; }, [S](const AGroomer&, ASnowGameMode& M) { return M.Park->Preview.Size == S; }); };
+	auto ToolIs = [](ETool K) { return [K](const AGroomer& G, ASnowGameState&) { return G.Tool == K && !G.bMap; }; };
+	auto Shape = [=](const TCHAR* Name, EFeature K) { return Small(T(Name), Name, [K](AGroomer&, ASnowGameState& M) { FSnowDesign& D = M.Park->Preview; if (D.Kind == K) D.bMirror = !D.bMirror; D.Kind = K; }, [K](const AGroomer&, ASnowGameState& M) { return M.Park->Preview.Kind == K; }); };
+	auto Size = [=](const TCHAR* Name, int32 S) { return Small(T(Name), Name, [S](AGroomer&, ASnowGameState& M) { M.Park->Preview.Size = S; }, [S](const AGroomer&, ASnowGameState& M) { return M.Park->Preview.Size == S; }); };
 	auto Wide = [=](const TCHAR* Name, float M) { return Small(T(Name), Name,
-		[M](AGroomer&, ASnowGameMode& G) { G.Trails->NextWidth = M; if (G.Trails->Active()) G.Trails->SetWidth(G.Trails->Trails.Num() - 1, M); },
-		[M](const AGroomer&, ASnowGameMode& G) { return FMath::IsNearlyEqual(G.Trails->NextWidth, M, 0.5f); }); };
+		[M](AGroomer&, ASnowGameState& G) { G.Trails->NextWidth = M; if (G.Trails->Active()) G.Trails->SetWidth(G.Trails->Trails.Num() - 1, M); },
+		[M](const AGroomer&, ASnowGameState& G) { return FMath::IsNearlyEqual(G.Trails->NextWidth, M, 0.5f); }); };
 	TSharedRef<SWidget> Options = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)[SNew(SBox).Visibility(ShowUi(ToolIs(ETool::Jump)))[SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()[Line({ Shape(TEXT("Kicker"), EFeature::Kicker), Shape(TEXT("Tabletop"), EFeature::Tabletop), Shape(TEXT("Roller"), EFeature::Roller), Shape(TEXT("Berm"), EFeature::Berm) })]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[Line({ Size(TEXT("S"), 0), Size(TEXT("M"), 1), Size(TEXT("L"), 2) })]
-			+ SVerticalBox::Slot().AutoHeight()[Txt(Bind([](const AGroomer&, ASnowGameMode& M) { const FSnowDesign& D = M.Park->Preview; return FString::Printf(TEXT("%.1f m high   %.0f m long   needs %.0f m³"), D.Height(), D.Length(), D.Missing); }), 11)]]]
+			+ SVerticalBox::Slot().AutoHeight()[Txt(Bind([](const AGroomer&, ASnowGameState& M) { const FSnowDesign& D = M.Park->Preview; return FString::Printf(TEXT("%.1f m high   %.0f m long   needs %.0f m³"), D.Height(), D.Length(), D.Missing); }), 11)]]]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)[SNew(SBox).Visibility(ShowUi(ToolIs(ETool::Trail)))[Line({ Wide(TEXT("6 m"), 6), Wide(TEXT("12 m"), 12), Wide(TEXT("20 m"), 20), Wide(TEXT("30 m"), 30), Wide(TEXT("45 m"), 45) })]]
-		+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[Txt(Bind([](const AGroomer& G, ASnowGameMode& M)
+		+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[Txt(Bind([](const AGroomer& G, ASnowGameState& M)
 		{
 			switch (G.Tool)
 			{
@@ -637,8 +671,8 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 		}), 11)];
 
 	// ---- Menu for the thing that was clicked
-	auto Sel = [](EPick K) { return [K](const AGroomer& G, ASnowGameMode&) { return G.Selected.Kind == K; }; };
-	auto Act = [=](const TCHAR* Label, EAct A) { return Small(T(Label), *FString::Printf(TEXT("Act%d_%s"), (int32)A, Label), [A](AGroomer& G, ASnowGameMode&) { G.DoPick(A); }, Never); };
+	auto Sel = [](EPick K) { return [K](const AGroomer& G, ASnowGameState&) { return G.Selected.Kind == K; }; };
+	auto Act = [=](const TCHAR* Label, EAct A) { return Small(T(Label), *FString::Printf(TEXT("Act%d_%s"), (int32)A, Label), [A](AGroomer& G, ASnowGameState&) { G.DoPick(A); }, Never); };
 	auto Pane = [=](EPick K, TArray<TSharedRef<SWidget>> Rows)
 	{
 		TSharedRef<SVerticalBox> V = SNew(SVerticalBox);
@@ -647,17 +681,17 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 	};
 	TSharedRef<SWidget> Menu = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Cannon, {
-			Txt(Bind([](const AGroomer& G, ASnowGameMode& M) { return M.Gear->Cannons.IsValidIndex(G.Selected.Index) ? FString::Printf(TEXT("%.0f m³ made"), M.Gear->Cannons[G.Selected.Index].Made) : FString(); }), 10, Faint),
-			Small(Bind([](const AGroomer& G, ASnowGameMode& M) { return FString(M.Gear->Cannons.IsValidIndex(G.Selected.Index) && M.Gear->Cannons[G.Selected.Index].bOn ? TEXT("Turn off") : TEXT("Turn on")); }), TEXT("CannonToggle"), [](AGroomer& G, ASnowGameMode&) { G.DoPick(EAct::Toggle); }, Never),
+			Txt(Bind([](const AGroomer& G, ASnowGameState& M) { return M.Gear->Cannons.IsValidIndex(G.Selected.Index) ? FString::Printf(TEXT("%.0f m³ made"), M.Gear->Cannons[G.Selected.Index].Made) : FString(); }), 10, Faint),
+			Small(Bind([](const AGroomer& G, ASnowGameState& M) { return FString(M.Gear->Cannons.IsValidIndex(G.Selected.Index) && M.Gear->Cannons[G.Selected.Index].bOn ? TEXT("Turn off") : TEXT("Turn on")); }), TEXT("CannonToggle"), [](AGroomer& G, ASnowGameState&) { G.DoPick(EAct::Toggle); }, Never),
 			Line({ Act(TEXT("Turn left"), EAct::TurnLeft), Act(TEXT("Turn right"), EAct::TurnRight) }),
-			Line({ Small(Bind([](const AGroomer& G, ASnowGameMode& M) { return FString(M.Gear->Towed == G.Selected.Index ? TEXT("Unhitch") : TEXT("Hitch")); }), TEXT("Hitch"), [](AGroomer& G, ASnowGameMode&) { G.DoPick(EAct::Hitch); }, Never), Act(TEXT("Remove"), EAct::Remove) }) })]
+			Line({ Small(Bind([](const AGroomer& G, ASnowGameState& M) { return FString(M.Gear->Towed == G.Selected.Index ? TEXT("Unhitch") : TEXT("Hitch")); }), TEXT("Hitch"), [](AGroomer& G, ASnowGameState&) { G.DoPick(EAct::Hitch); }, Never), Act(TEXT("Remove"), EAct::Remove) }) })]
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Lamp, {
-			Small(Bind([](const AGroomer&, ASnowGameMode& M) { return FString(M.Gear->bLampsOn ? TEXT("All lamps off") : TEXT("All lamps on")); }), TEXT("LampToggle"), [](AGroomer& G, ASnowGameMode&) { G.ToggleLamps(); }, Never),
+			Small(Bind([](const AGroomer&, ASnowGameState& M) { return FString(M.Gear->bLampsOn ? TEXT("All lamps off") : TEXT("All lamps on")); }), TEXT("LampToggle"), [](AGroomer& G, ASnowGameState&) { G.ToggleLamps(); }, Never),
 			Line({ Act(TEXT("Turn left"), EAct::TurnLeft), Act(TEXT("Turn right"), EAct::TurnRight) }), Act(TEXT("Remove"), EAct::Remove) })]
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Stake, {
 			Line({ Act(TEXT("Raise 10 cm"), EAct::Raise), Act(TEXT("Lower 10 cm"), EAct::Lower) }), Act(TEXT("Steer along the line"), EAct::Follow), Act(TEXT("Remove"), EAct::Remove) })]
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Design, {
-			Txt(Bind([](const AGroomer& G, ASnowGameMode& M) { if (!M.Park->Designs.IsValidIndex(G.Selected.Index)) return FString(); const FSnowDesign& D = M.Park->Designs[G.Selected.Index]; return FString::Printf(TEXT("%.0f%% built   %.0f m³ to go"), D.Built * 100, D.Missing); }), 11),
+			Txt(Bind([](const AGroomer& G, ASnowGameState& M) { if (!M.Park->Designs.IsValidIndex(G.Selected.Index)) return FString(); const FSnowDesign& D = M.Park->Designs[G.Selected.Index]; return FString::Printf(TEXT("%.0f%% built   %.0f m³ to go"), D.Built * 100, D.Missing); }), 11),
 			Act(TEXT("Order 40 m³ of snow"), EAct::Snow), Act(TEXT("Remove outline"), EAct::Remove) })]
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Sled, { Act(TEXT("Ride"), EAct::Use) })]
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Groomer, { Act(TEXT("Drive"), EAct::Use) })]
@@ -677,15 +711,15 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 	});
 
 	// ---- Tool bar
-	auto Use = [](ETool K) { return [K](AGroomer& G, ASnowGameMode&) { G.SetTool(K); }; };
-	auto InHand = [](ETool K) { return [K](const AGroomer& G, ASnowGameMode&) { return G.Tool == K; }; };
+	auto Use = [](ETool K) { return [K](AGroomer& G, ASnowGameState&) { G.SetTool(K); }; };
+	auto InHand = [](ETool K) { return [K](const AGroomer& G, ASnowGameState&) { return G.Tool == K; }; };
 	TSharedRef<SWidget> Tools = SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().AutoWidth()[Bar({
-			Slot(0, TEXT("Groomer"), TEXT("5,16 19,16 21,18 19,20 5,20 3,18 5,16;7,16 7,12 11,12 11,7 17,7 18,12 18,16;2,11 1,15 3,18;11,12 18,12"), TEXT("Drive the groomer  (Enter)"), [](AGroomer& G, ASnowGameMode&) { G.SwitchTo(AGroomer::EVehicle::Groomer); }, [](const AGroomer& G, ASnowGameMode&) { return !G.bRiding; }),
-			Slot(0, TEXT("Sled"), TEXT("2,20 7,20;9,19 20,19 22,16 20,14 9,15 9,19;2,15 6,12 11,12 14,13 21,13;6,12 9,8 10,9;5,20 6,15"), TEXT("Ride the snowmobile  (Enter)"), [](AGroomer& G, ASnowGameMode&) { G.SwitchTo(AGroomer::EVehicle::Snowmobile); }, [](const AGroomer& G, ASnowGameMode&) { return G.Vehicle() == AGroomer::EVehicle::Snowmobile; }),
-			Slot(0, TEXT("Skis"), TEXT("3,21 18,15 21,15;12,3 14,3 15,5 14,7 12,7 11,5 12,3;13,7 10,12 14,14 12,17;12,9 17,11;17,11 13,19"), TEXT("Put your skis on  (Shift+Enter)"), [](AGroomer& G, ASnowGameMode&) { G.SwitchTo(AGroomer::EVehicle::Skis); }, [](const AGroomer& G, ASnowGameMode&) { return G.bRiding && G.bSkiing; }),
-			Slot(0, TEXT("On foot"), TEXT("12,2 14,3 14,5 12,6 10,5 10,3 12,2;12,7 12,14;12,9 8,12;12,9 16,12;12,14 9,18 8,22;12,14 15,18 17,21"), TEXT("Get out and walk  (F)"), [](AGroomer& G, ASnowGameMode&) { if (!G.bWalking) G.GetInOrOut(); }, [](const AGroomer& G, ASnowGameMode&) { return G.bWalking; }),
-			Slot(0, TEXT("Build"), TEXT("3,5 8,5;5,5 7,9;16,5 21,5;19,5 17,9;7,9 17,9 18,13 14,15 10,15 6,13 7,9;10,15 9,20;14,15 15,20;11,11 13,11"), TEXT("Fly around and build  (B)"), [](AGroomer& G, ASnowGameMode&) { G.SetFly(!G.bFly); }, [](const AGroomer& G, ASnowGameMode&) { return G.bFly; }) })]
+			Slot(0, TEXT("Groomer"), TEXT("5,16 19,16 21,18 19,20 5,20 3,18 5,16;7,16 7,12 11,12 11,7 17,7 18,12 18,16;2,11 1,15 3,18;11,12 18,12"), TEXT("Drive the groomer  (Enter)"), [](AGroomer& G, ASnowGameState&) { G.SwitchTo(AGroomer::EVehicle::Groomer); }, [](const AGroomer& G, ASnowGameState&) { return !G.bRiding; }),
+			Slot(0, TEXT("Sled"), TEXT("2,20 7,20;9,19 20,19 22,16 20,14 9,15 9,19;2,15 6,12 11,12 14,13 21,13;6,12 9,8 10,9;5,20 6,15"), TEXT("Ride the snowmobile  (Enter)"), [](AGroomer& G, ASnowGameState&) { G.SwitchTo(AGroomer::EVehicle::Snowmobile); }, [](const AGroomer& G, ASnowGameState&) { return G.Vehicle() == AGroomer::EVehicle::Snowmobile; }),
+			Slot(0, TEXT("Skis"), TEXT("3,21 18,15 21,15;12,3 14,3 15,5 14,7 12,7 11,5 12,3;13,7 10,12 14,14 12,17;12,9 17,11;17,11 13,19"), TEXT("Put your skis on  (Shift+Enter)"), [](AGroomer& G, ASnowGameState&) { G.SwitchTo(AGroomer::EVehicle::Skis); }, [](const AGroomer& G, ASnowGameState&) { return G.bRiding && G.bSkiing; }),
+			Slot(0, TEXT("On foot"), TEXT("12,2 14,3 14,5 12,6 10,5 10,3 12,2;12,7 12,14;12,9 8,12;12,9 16,12;12,14 9,18 8,22;12,14 15,18 17,21"), TEXT("Get out and walk  (F)"), [](AGroomer& G, ASnowGameState&) { if (!G.bWalking) G.GetInOrOut(); }, [](const AGroomer& G, ASnowGameState&) { return G.bWalking; }),
+			Slot(0, TEXT("Build"), TEXT("3,5 8,5;5,5 7,9;16,5 21,5;19,5 17,9;7,9 17,9 18,13 14,15 10,15 6,13 7,9;10,15 9,20;14,15 15,20;11,11 13,11"), TEXT("Fly around and build  (B)"), [](AGroomer& G, ASnowGameState&) { G.SetFly(!G.bFly); }, [](const AGroomer& G, ASnowGameState&) { return G.bFly; }) })]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(10, 0, 0, 0)[Bar({
 			Slot(1, TEXT("Hand"), TEXT("7,13 5,11 4,12 8,19 10,21 16,21 19,17 19,9 17,8 16,12;16,12 16,5 14,4 13,5 13,11;13,11 13,3 11,2 10,3 10,11;10,11 10,5 8,4 7,5 7,14"), TEXT("Click placed things to open their menu"), Use(ETool::None), InHand(ETool::None)),
 			Slot(2, TEXT("Jump"), TEXT("2,20 9,19 14,16 17,10 17,20 2,20;18,8 20,6 22,7"), TEXT("Plan a jump, roller or berm"), Use(ETool::Jump), InHand(ETool::Jump)),
@@ -696,18 +730,18 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 			Slot(7, TEXT("Snow"), TEXT("2,20 8,13 11,15 15,10 22,20 2,20;8,4 8,8;6,6 10,6;17,3 17,7;15,5 19,5"), TEXT("Order a pile of snow"), Use(ETool::Pile), InHand(ETool::Pile)),
 			Slot(8, TEXT("Remove"), TEXT("5,7 19,7;9,7 9,4 15,4 15,7;6,7 7,21 17,21 18,7;10,11 10,17;14,11 14,17"), TEXT("Remove placed things"), Use(ETool::Remove), InHand(ETool::Remove)) })];
 	TSharedRef<SWidget> World = Bar({
-		Slot(0, TEXT("All lamps"), TEXT("12,3 16,5 17,9 14,13 14,16 10,16 10,13 7,9 8,5 12,3;10,19 14,19;3,8 4,9;21,8 20,9;12,0 12,1"), TEXT("Switch every lamp, one after another"), [](AGroomer& G, ASnowGameMode&) { G.ToggleLamps(); }, [](const AGroomer&, ASnowGameMode& M) { return M.Gear->bLampsOn; }),
-		Slot(0, TEXT("Cannons"), TEXT("12,3 12,21;4,7 20,17;20,7 4,17;12,6 9,4;12,6 15,4;12,18 9,20;12,18 15,20"), TEXT("Switch every snow cannon"), [](AGroomer& G, ASnowGameMode&) { G.ToggleCannons(); }, [](const AGroomer&, ASnowGameMode& M) { return M.Gear->Cannons.ContainsByPredicate([](const FSnowCannon& C) { return C.bOn; }); }),
-		Slot(0, TEXT("Time"), TEXT("12,7 16,9 17,13 14,16 10,16 7,13 8,9 12,7;12,2 12,4;12,19 12,21;2,12 4,12;20,12 22,12;5,5 6,6;18,18 19,19;19,5 18,6;6,18 5,19"), TEXT("Day, golden hour, dusk, night"), [](AGroomer& G, ASnowGameMode&) { G.NextTime(); }, Never),
-		Slot(0, TEXT("Snowfall"), TEXT("6,13 4,10 6,7 10,7 12,4 16,5 18,8 21,10 19,13 6,13;8,16 8,18;12,18 12,20;16,16 16,18"), TEXT("Let it snow"), [](AGroomer& G, ASnowGameMode&) { G.ToggleSnowfall(); }, [](const AGroomer&, ASnowGameMode& M) { return M.Sky->bSnowing; }),
-		Slot(0, TEXT("Heights"), TEXT("3,19 8,10 12,14 17,5 21,12;3,21 21,21;3,15 6,10 8,7;14,7 17,2 21,8"), TEXT("Height map between grade stakes: red is too high, blue too low, green on grade"), [](AGroomer&, ASnowGameMode& M) { M.Park->bGradeMap = !M.Park->bGradeMap; M.Park->DrawGrade(); }, [](const AGroomer&, ASnowGameMode& M) { return M.Park->bGradeMap; }),
-		Slot(0, TEXT("Camera"), TEXT("3,8 7,8 9,5 15,5 17,8 21,8 21,19 3,19 3,8;12,10 15,12 15,15 12,17 9,15 9,12 12,10"), TEXT("Chase, cab or from above  (C)"), [](AGroomer& G, ASnowGameMode&) { G.CamMode = (G.CamMode + 1) % 3; }, [](const AGroomer& G, ASnowGameMode&) { return G.CamMode != 0; }),
-		Slot(0, TEXT("Map"), TEXT("3,6 9,4 15,6 21,4 21,18 15,20 9,18 3,20 3,6;9,4 9,18;15,6 15,20"), TEXT("Trail map  (M)"), [](AGroomer& G, ASnowGameMode&) { G.bMap = !G.bMap; }, [](const AGroomer& G, ASnowGameMode&) { return G.bMap; }),
-		Slot(0, TEXT("Help"), TEXT("8,8 9,5 12,4 15,5 16,8 15,10 12,12 12,15;12,18 12,19"), TEXT("Show or hide the basics  (Tab)"), [](AGroomer& G, ASnowGameMode&) { G.bHelp = !G.bHelp; }, [](const AGroomer& G, ASnowGameMode&) { return G.bHelp; }),
-		Slot(0, TEXT("Menu"), TEXT("4,7 20,7;4,12 20,12;4,17 20,17"), TEXT("Pause, save and quit  (Esc)"), [](AGroomer& G, ASnowGameMode&) { G.bPaused = true; }, Never) });
+		Slot(0, TEXT("All lamps"), TEXT("12,3 16,5 17,9 14,13 14,16 10,16 10,13 7,9 8,5 12,3;10,19 14,19;3,8 4,9;21,8 20,9;12,0 12,1"), TEXT("Switch every lamp, one after another"), [](AGroomer& G, ASnowGameState&) { G.ToggleLamps(); }, [](const AGroomer&, ASnowGameState& M) { return M.Gear->bLampsOn; }),
+		Slot(0, TEXT("Cannons"), TEXT("12,3 12,21;4,7 20,17;20,7 4,17;12,6 9,4;12,6 15,4;12,18 9,20;12,18 15,20"), TEXT("Switch every snow cannon"), [](AGroomer& G, ASnowGameState&) { G.ToggleCannons(); }, [](const AGroomer&, ASnowGameState& M) { return M.Gear->Cannons.ContainsByPredicate([](const FSnowCannon& C) { return C.bOn; }); }),
+		Slot(0, TEXT("Time"), TEXT("12,7 16,9 17,13 14,16 10,16 7,13 8,9 12,7;12,2 12,4;12,19 12,21;2,12 4,12;20,12 22,12;5,5 6,6;18,18 19,19;19,5 18,6;6,18 5,19"), TEXT("Day, golden hour, dusk, night"), [](AGroomer& G, ASnowGameState&) { G.NextTime(); }, Never),
+		Slot(0, TEXT("Snowfall"), TEXT("6,13 4,10 6,7 10,7 12,4 16,5 18,8 21,10 19,13 6,13;8,16 8,18;12,18 12,20;16,16 16,18"), TEXT("Let it snow"), [](AGroomer& G, ASnowGameState&) { G.ToggleSnowfall(); }, [](const AGroomer&, ASnowGameState& M) { return M.Sky->bSnowing; }),
+		Slot(0, TEXT("Heights"), TEXT("3,19 8,10 12,14 17,5 21,12;3,21 21,21;3,15 6,10 8,7;14,7 17,2 21,8"), TEXT("Height map between grade stakes: red is too high, blue too low, green on grade"), [](AGroomer&, ASnowGameState& M) { M.Park->bGradeMap = !M.Park->bGradeMap; M.Park->DrawGrade(); }, [](const AGroomer&, ASnowGameState& M) { return M.Park->bGradeMap; }),
+		Slot(0, TEXT("Camera"), TEXT("3,8 7,8 9,5 15,5 17,8 21,8 21,19 3,19 3,8;12,10 15,12 15,15 12,17 9,15 9,12 12,10"), TEXT("Chase, cab or from above  (C)"), [](AGroomer& G, ASnowGameState&) { G.CamMode = (G.CamMode + 1) % 3; }, [](const AGroomer& G, ASnowGameState&) { return G.CamMode != 0; }),
+		Slot(0, TEXT("Map"), TEXT("3,6 9,4 15,6 21,4 21,18 15,20 9,18 3,20 3,6;9,4 9,18;15,6 15,20"), TEXT("Trail map  (M)"), [](AGroomer& G, ASnowGameState&) { G.bMap = !G.bMap; }, [](const AGroomer& G, ASnowGameState&) { return G.bMap; }),
+		Slot(0, TEXT("Help"), TEXT("8,8 9,5 12,4 15,5 16,8 15,10 12,12 12,15;12,18 12,19"), TEXT("Show or hide the basics  (Tab)"), [](AGroomer& G, ASnowGameState&) { G.bHelp = !G.bHelp; }, [](const AGroomer& G, ASnowGameState&) { return G.bHelp; }),
+		Slot(0, TEXT("Menu"), TEXT("4,7 20,7;4,12 20,12;4,17 20,17"), TEXT("Pause, save and quit  (Esc)"), [](AGroomer& G, ASnowGameState&) { G.bPaused = true; }, Never) });
 
 	// ---- What is under way, ticked off by measuring the snow
-	auto Jobs = [](ASnowGameMode& M)
+	auto Jobs = [](ASnowGameState& M)
 	{
 		TArray<TPair<bool, FString>> J;
 		for (const FSnowDesign& D : M.Park->Designs) J.Add({ D.Built > 0.95f, D.Built > 0.95f ? D.Name() : FString::Printf(TEXT("%s, %.0f m³ to go"), *D.Name(), D.Missing) });
@@ -717,43 +751,49 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameMode* Mode)
 	};
 	TSharedRef<SVerticalBox> JobList = SNew(SVerticalBox);
 	for (int32 I = 0; I < 6; ++I)
-		JobList->AddSlot().AutoHeight().Padding(0, 1)[SNew(SBox).Visibility(Show([Jobs, I](const AGroomer&, ASnowGameMode& M) { return Jobs(M).Num() > I; }))[SNew(SHorizontalBox)
+		JobList->AddSlot().AutoHeight().Padding(0, 1)[SNew(SBox).Visibility(Show([Jobs, I](const AGroomer&, ASnowGameState& M) { return Jobs(M).Num() > I; }))[SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)[SNew(SBox).WidthOverride(11).HeightOverride(11)[SNew(SBorder).BorderImage(TAttribute<const FSlateBrush*>::CreateLambda([W, Jobs, I]() -> const FSlateBrush* { if (!W.IsValid()) return &BoxOff; const auto J = Jobs(*W); return J.IsValidIndex(I) && J[I].Key ? &BoxOn : &BoxOff; }))]]
-			+ SHorizontalBox::Slot().FillWidth(1)[Typed(Bind([Jobs, I](const AGroomer&, ASnowGameMode& M) { const auto J = Jobs(M); return J.IsValidIndex(I) ? J[I].Value : FString(); }), 9)]]];
+			+ SHorizontalBox::Slot().FillWidth(1)[Typed(Bind([Jobs, I](const AGroomer&, ASnowGameState& M) { const auto J = Jobs(M); return J.IsValidIndex(I) ? J[I].Value : FString(); }), 9)]]];
 
 	const TCHAR* KeyHelp = TEXT("DRIVE\nW A S D      drive\nEnter        groomer / snowmobile\nShift Enter  skis\nF            get out and walk, get in\nB            fly around and build\nZ  T  X      speed, tiller, level\nR V  Q E     blade up/down, angle\nG  H  L      hitch, winch, lights\nC            camera\n\nBUILD WITH THE MOUSE\n1-8 / click  pick a tool\nClick        place, or open the menu\n             of something placed\nScroll       turn it, or zoom\nRight-click  done\nRight-drag   look around");
 	const TCHAR* PadHelp = TEXT("DRIVE\nTriggers     forward, reverse\nLeft stick   steer\nRight stick  look around\nY            change machine\nHold Y       get out and walk\nRB LB        blade up / down\nPad left/right  angle  (B: tilt)\nPad up/down  speed\nX  A         level blade, tiller\nA            jump, on skis\nL3 R3        lights, camera\nBack Start   map, menu\n\nBUILD WITH THE MOUSE\nPick a tool below, click to place");
 
 	return SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
 		+ SOverlay::Slot()[SNew(SSnowOverlay, Mode)]
-		+ SOverlay::Slot()[SNew(SCanvas).Visibility(ShowUi([](const AGroomer& G, ASnowGameMode&) { return G.Selected.Kind != EPick::None && !G.bMap && !G.bPaused; }))
+		+ SOverlay::Slot()[SNew(SCanvas).Visibility(ShowUi([](const AGroomer& G, ASnowGameState&) { return G.Selected.Kind != EPick::None && !G.bMap && !G.bPaused; }))
 			+ SCanvas::Slot().Position(MenuAt).Size(FVector2D(240, 320)).VAlign(VAlign_Top)[SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-				+ SVerticalBox::Slot().AutoHeight()[Bezelled(Bind([](const AGroomer& G, ASnowGameMode&) { return G.PickName(G.Selected).ToUpper(); }), Menu, 250, 0.7f, Manila)]]]
+				+ SVerticalBox::Slot().AutoHeight()[Bezelled(Bind([](const AGroomer& G, ASnowGameState&) { return G.PickName(G.Selected).ToUpper(); }), Menu, 250, 0.7f, Manila)]]]
 		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(14)[SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-			+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameMode&) { return G.bFly; }))[Bezelled(T(TEXT("BUILD MODE")), FlyPanel, 290, -0.6f)]]
-			+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameMode&) { return !G.bRiding && !G.bFly; }))[Bezelled(T(TEXT("GROOMER")), Cat, 370, -0.5f)]]
-			+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameMode&) { return G.bRiding && !G.bFly; }))[Bezelled(Bind([](const AGroomer& G, ASnowGameMode&) { return FString(G.bWalking ? TEXT("ON FOOT") : G.bSkiing ? TEXT("SKIS") : TEXT("SNOWMOBILE")); }), RidePanel, 290, -0.6f)]]]
-		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(14)[SNew(SBox).Visibility(ShowUi([Focus](const AGroomer& G, ASnowGameMode&) { return Focus(G) != nullptr; }))
-			[Bezelled(Bind([](const AGroomer&, ASnowGameMode& M) { return FString(M.Trails->Active() ? TEXT("NEW TRAIL") : TEXT("TRAIL")); }), Trail, 270, 0.8f, Pink)]]
+			+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameState&) { return G.bFly; }))[Bezelled(T(TEXT("BUILD MODE")), FlyPanel, 290, -0.6f)]]
+			+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameState&) { return !G.bRiding && !G.bFly; }))[Bezelled(T(TEXT("GROOMER")), Cat, 370, -0.5f)]]
+			+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameState&) { return G.bRiding && !G.bFly; }))[Bezelled(Bind([](const AGroomer& G, ASnowGameState&) { return FString(G.bWalking ? TEXT("ON FOOT") : G.bSkiing ? TEXT("SKIS") : TEXT("SNOWMOBILE")); }), RidePanel, 290, -0.6f)]]]
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(14)[SNew(SBox).Visibility(ShowUi([Focus](const AGroomer& G, ASnowGameState&) { return Focus(G) != nullptr; }))
+			[Bezelled(Bind([](const AGroomer&, ASnowGameState& M) { return FString(M.Trails->Active() ? TEXT("NEW TRAIL") : TEXT("TRAIL")); }), Trail, 270, 0.8f, Pink)]]
 		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(14)[SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 8)[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameMode&) { return G.Tool != ETool::None && !G.bMap; }))
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 8)[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameState&) { return G.Tool != ETool::None && !G.bMap; }))
 				[Paper(Options, 500, -0.3f, Manila)]]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameMode&) { return true; }))[Tools]]]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameState&) { return true; }))[Tools]]]
 		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(14)[SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameMode&) { return true; }))[World]]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 14, 0, 0)[SNew(SBox).Visibility(Show([Jobs](const AGroomer& G, ASnowGameMode& M) { return !G.bMap && Jobs(M).Num() > 0; }))
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameState&) { return true; }))[World]]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 14, 0, 0)[SNew(SBox).Visibility(Show([Jobs](const AGroomer& G, ASnowGameState& M) { return !G.bMap && Jobs(M).Num() > 0; }))
 				[Bezelled(T(TEXT("UNDER WAY")), JobList, 300, 0.7f, Manila)]]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 10, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return G.bHelp && !G.bMap; }))
-				[Bezelled(T(TEXT("CONTROLS")), Typed(Bind([KeyHelp, PadHelp](const AGroomer& G, ASnowGameMode&) { return FString(G.bPad ? PadHelp : KeyHelp); })), 360, 0.6f)]]]
-		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(0, 86)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameMode&) { return G.ToastAge < 3.5f; }))
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 10, 0, 0)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return G.bHelp && !G.bMap; }))
+				[Bezelled(T(TEXT("CONTROLS")), Typed(Bind([KeyHelp, PadHelp](const AGroomer& G, ASnowGameState&) { return FString(G.bPad ? PadHelp : KeyHelp); })), 360, 0.6f)]]]
+		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(0, 86)[SNew(SBox).Visibility(Show([](const AGroomer& G, ASnowGameState&) { return G.ToastAge < 3.5f; }))
 			.RenderTransformPivot(FVector2D(0.5, 0.5)).RenderTransform(FSlateRenderTransform(FQuat2D(FMath::DegreesToRadians(-0.7f))))
-			[SNew(SBorder).BorderImage(&White).BorderBackgroundColor(Manila).Padding(FMargin(18, 8))[Txt(Bind([](const AGroomer& G, ASnowGameMode&) { return G.Toast; }), 13)]]]
-		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameMode&) { return G.bPaused; }))
+			[SNew(SBorder).BorderImage(&White).BorderBackgroundColor(Manila).Padding(FMargin(18, 8))[Txt(Bind([](const AGroomer& G, ASnowGameState&) { return G.Toast; }), 13)]]]
+		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)[SNew(SBox).Visibility(ShowUi([](const AGroomer& G, ASnowGameState&) { return G.bPaused; }))
 			[Bezelled(T(TEXT("PAUSED")), SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Resume")), TEXT("Resume"), [](AGroomer& G, ASnowGameMode&) { G.bPaused = false; }, Never)]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Save")), TEXT("Save"), [](AGroomer& G, ASnowGameMode& M) { G.Say(M.Save() ? TEXT("Saved") : TEXT("Save failed")); }, Never)]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Tow groomer to base")), TEXT("To base"), [](AGroomer& G, ASnowGameMode&) { G.bPaused = false; G.TowHome(); }, Never)]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Main menu")), TEXT("ToMenu"), [](AGroomer& G, ASnowGameMode& M) { M.Save(); G.bPaused = false; G.SetTool(ETool::None); G.bMenu = true; }, Never)]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Save and quit")), TEXT("Quit"), [](AGroomer& G, ASnowGameMode& M) { UKismetSystemLibrary::QuitGame(&M, M.GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false); }, Never)], 260, -1.f)]]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Resume")), TEXT("Resume"), [](AGroomer& G, ASnowGameState&) { G.bPaused = false; }, Never)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Save")), TEXT("Save"), [](AGroomer& G, ASnowGameState& M) { G.Say(M.IsGuest() ? TEXT("The host's computer keeps this mountain") : M.Save() ? TEXT("Saved") : TEXT("Save failed")); }, Never)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[SNew(SBox).Visibility(ShowUi([](const AGroomer&, ASnowGameState& M) { return !M.Networked(); }))
+					[Small(T(TEXT("Invite friends")), TEXT("Host"), [](AGroomer& G, ASnowGameState& M) { G.Say(M.Host() ? TEXT("Friends can join now") : TEXT("Could not open the mountain - is another game already hosting?")); }, Never)]]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[SNew(SBox).Visibility(Show([](const AGroomer&, ASnowGameState& M) { return M.IsHosting(); }))
+					[Typed(TAttribute<FText>::CreateLambda([W, Shown = FString()]() mutable { if (Shown.IsEmpty() && Alive(W) && W->IsHosting()) Shown = W->Address(); return Alive(W) ? T(FString::Printf(TEXT("Friends join at\n%s\nPlayers: %d of 4"), *Shown, W->Players())) : FText::GetEmpty(); }), 10)]]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Tow groomer to base")), TEXT("To base"), [](AGroomer& G, ASnowGameState&) { G.bPaused = false; G.TowHome(); }, Never)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(T(TEXT("Main menu")), TEXT("ToMenu"), [](AGroomer& G, ASnowGameState& M) { if (M.IsGuest()) { M.Leave(); return; } M.Save(); G.bPaused = false; G.SetTool(ETool::None); G.bMenu = true; }, Never)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)[Small(Bind([](const AGroomer&, ASnowGameState& M) { return FString(M.IsGuest() ? TEXT("Quit") : TEXT("Save and quit")); }), TEXT("Quit"), [](AGroomer& G, ASnowGameState& M) { UKismetSystemLibrary::QuitGame(&M, M.GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false); }, Never)], 260, -1.f)]]
+		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)[SNew(SBox).Visibility(TAttribute<EVisibility>::CreateLambda([W] { return W.IsValid() && W->Fetching() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; }))
+			[Paper(Typed(TAttribute<FText>::CreateLambda([W] { return W.IsValid() ? T(FString::Printf(TEXT("Fetching %s from your friend... %.0f%%"), *W->Site, W->FetchProgress() * 100)) : FText::GetEmpty(); }), 12), 440, -0.6f, Manila)]]
 		+ SOverlay::Slot()[MakeTitle(Mode, Small)];
 }

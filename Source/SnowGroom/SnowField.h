@@ -30,6 +30,15 @@ struct FSnowPage
 	float Odo[Num];     // metres along the track that pressed this cell: drives the cleat pattern
 };
 
+/** What every player was last told about a page. The difference from the live page is what this machine has done since. */
+struct FSnowShared
+{
+	float Depth[FSnowPage::Num];
+	float Odo[FSnowPage::Num];
+	int16 Lat[FSnowPage::Num];     // mm
+	uint8 Groom[FSnowPage::Num], Track[FSnowPage::Num], Pack[FSnowPage::Num];
+};
+
 struct FSnowSample
 {
 	float Height = 0, Depth = 0, Groom = 0, Track = 0, Lat = 0, Odo = 0;
@@ -92,6 +101,20 @@ public:
 	void Sprinkle(const FVector2D& At, float Radius, float Volume, float Firmness);
 
 	void Serialize(FArchive& Ar);
+
+	// --- Several players on the same snow. Depth travels as differences, so two machines working one spot add up instead of overwriting each other.
+	/** Starts or stops keeping track of what the others have not been told. */
+	void Share(bool bOn);
+	bool Shared() const { return bShared; }
+	/** Hands over everything changed here since the last call, in pieces of moderate size. */
+	void TakeChanges(TFunctionRef<void(const TArray<uint8>&)> Send);
+	/** Works another player's changes into the snow. False if they make no sense. */
+	bool ApplyChanges(const TArray<uint8>& Bytes);
+	/** All the snow that has been touched, compactly, for someone who joins. */
+	void Snapshot(FArchive& Ar);
+	/** Tells whether two machines generated the same mountain. */
+	uint32 Fingerprint() const;
+
 	int32 NumPages() const { return Pages.Num(); }
 	const TMap<FIntPoint, TUniquePtr<FSnowPage>>& GetPages() const { return Pages; }
 
@@ -103,6 +126,10 @@ private:
 	static constexpr double DirtyTile = 4.0;
 	TSet<FIntPoint> Dirty;
 	int32 SnowfallCursor = 0;
+	bool bShared = false;
+	TSet<FIntPoint> Untold;                    // dirty tiles the other players have not heard about
+	TMap<FIntPoint, TUniquePtr<FSnowShared>> Told;
+	FSnowShared& ToldPage(FIntPoint Key, const FSnowPage& P);
 
 	mutable FIntPoint LastKey = FIntPoint(MAX_int32, MAX_int32);
 	mutable FSnowPage* LastPage = nullptr;
@@ -116,7 +143,11 @@ private:
 	void MarkDirty(const FBox2D& B)
 	{
 		for (int32 Y = FMath::FloorToInt32(B.Min.Y / DirtyTile); Y <= FMath::FloorToInt32(B.Max.Y / DirtyTile); ++Y)
-			for (int32 X = FMath::FloorToInt32(B.Min.X / DirtyTile); X <= FMath::FloorToInt32(B.Max.X / DirtyTile); ++X) Dirty.Add(FIntPoint(X, Y));
+			for (int32 X = FMath::FloorToInt32(B.Min.X / DirtyTile); X <= FMath::FloorToInt32(B.Max.X / DirtyTile); ++X)
+			{
+				Dirty.Add(FIntPoint(X, Y));
+				if (bShared) Untold.Add(FIntPoint(X, Y));
+			}
 	}
 
 	/** Calls Fn(Page, Index, IX, IY, Along, Lateral) for each node within the footprint. */

@@ -18,6 +18,9 @@ struct FSnowCannon
 	// Runtime
 	float Z = 0, Spin = 0, Debt = 0;
 	int32 Shot = 0;
+	uint32 Id = 0;            // the same for every player
+	FVector2D Goal = FVector2D::ZeroVector;   // where someone else has towed it
+	bool bGliding = false;
 };
 
 struct FSlopeLamp
@@ -28,6 +31,7 @@ struct FSlopeLamp
 	bool bLit = false;
 	double SwitchAt = -1;     // pending change
 	float Age = 9;            // since it last switched
+	uint32 Id = 0;
 };
 
 /** Placeable equipment: towable snow cannons and slope floodlights. Metres. */
@@ -57,6 +61,12 @@ public:
 	/** Preview under the cursor: 0 nothing, 1 lamp, 2 cannon. */
 	void ShowGhost(int32 Kind, const FVector2D& P, float Yaw);
 
+	void RemoveCannon(int32 I);
+	void RemoveLamp(int32 I);
+	/** Another player placed or changed one. Its index, or INDEX_NONE if there is no room. */
+	int32 SetCannon(uint32 Id, const FSnowCannon& C);
+	int32 SetLamp(uint32 Id, const FVector& P, float Yaw);
+	bool bLaysSnow = true;    // off for a guest: the snow comes from the host
 	bool RemoveNearest(const FVector2D& P, float MaxDist);
 	bool Collide(FVector2D& At, float Radius) const;
 

@@ -4,7 +4,7 @@
 #include "Algo/Reverse.h"
 #include "GameFramework/PlayerController.h"
 #include "Skier.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowPark.h"
 #include "SnowScenery.h"
@@ -60,7 +60,7 @@ void AGroomer::EachPick(TFunctionRef<void(FPick, const FVector&, float)> Fn) con
 		const FVector2D P = D.ToWorld(D.Length() * 0.6f, 0);
 		Fn({ EPick::Design, I }, FVector(P, F.SurfaceAt(P.X, P.Y) + 0.4), 2.6f);
 	}
-	if (Mode->Sled->bOut && Vehicle() != EVehicle::Snowmobile) Fn({ EPick::Sled, 0 }, FVector(Mode->Sled->Pos, Mode->Sled->Z + 0.6), 1.4f);
+	if (MySled->bOut && Vehicle() != EVehicle::Snowmobile) Fn({ EPick::Sled, 0 }, FVector(MySled->Pos, MySled->Z + 0.6), 1.4f);
 	if (bRiding) Fn({ EPick::Groomer, 0 }, FVector(Pos, Z + 1.6), 2.8f);
 	const FVector2D L = Mode->Scenery->LiftBottom;
 	Fn({ EPick::Lift, 0 }, FVector(L, F.SurfaceAt(L.X, L.Y) + 3.5), 4.5f);
@@ -441,7 +441,7 @@ void AGroomer::RideLift()
 	else EndTow();
 	// Unloads beside the top station, facing down the hill.
 	const FVector2D Dn = (Mode->Scenery->LiftBottom - Mode->Scenery->LiftTop).GetSafeNormal();
-	Mode->Skier->PlaceAt(Mode->Scenery->LiftTop + Dn * 9 + FVector2D(-Dn.Y, Dn.X) * 7, YawOf(Dn));
+	MySkis->PlaceAt(Mode->Scenery->LiftTop + Dn * 9 + FVector2D(-Dn.Y, Dn.X) * 7, YawOf(Dn));
 	CamFollow = HereYaw();
 	CamSmooth = Here3() * 100;
 	Say(TEXT("Top of the lift - enjoy the run"));
