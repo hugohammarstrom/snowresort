@@ -21,7 +21,7 @@ public:
 	virtual void PlaceAt(const FVector2D& P, float InYaw);
 	FTransform Frame() const;
 	/** Where a rope is tied on, at the back. */
-	FVector Hitch() const { return Frame().TransformPosition(FVector(-1.55, 0, 0.5)); }
+	virtual FVector Hitch() const { return Frame().TransformPosition(FVector(-1.55, 0, 0.5)); }
 	void Serialize(FArchive& Ar);
 
 	FVector2D Pos = FVector2D::ZeroVector;
