@@ -63,7 +63,6 @@ void ASnowScenery::Build(ASnowTerrain* InTerrain, int32 Seed)
 
 	LiftBottom = Snow::BaseStation + FVector2D(45, 40);
 	LiftTop = LiftBottom + FVector2D(260, 1750);
-	BuildLift();
 	BuildBase();
 
 	Cells.SetNum(CellsPerSide * CellsPerSide);
@@ -124,82 +123,6 @@ UStaticMeshComponent* ASnowScenery::Place(UStaticMesh* M, const FTransform& T)
 	C->SetWorldTransform(T);
 	C->RegisterComponent();
 	return C;
-}
-
-FVector ASnowScenery::CableAt(float Metres, float Side) const
-{
-	const FVector2D Dir = (LiftTop - LiftBottom).GetSafeNormal();
-	const float Span = FVector2D::Distance(LiftTop, LiftBottom) / (Cable.Num() - 1);
-	const float T = FMath::Clamp(Metres / Span, 0.f, Cable.Num() - 1.001f);
-	const int32 I = (int32)T;
-	const float U = T - I;
-	FVector P = FMath::Lerp(Cable[I], Cable[I + 1], U);
-	P.Z -= 100 * 5.0 * U * (1 - U);   // sag
-	return P + FVector(-Dir.Y, Dir.X, 0) * Side * 280;
-}
-
-void ASnowScenery::BuildLift()
-{
-	const FSnowField& F = Terrain->Field;
-	const FVector2D Dir = (LiftTop - LiftBottom).GetSafeNormal();
-	const float Yaw = FMath::RadiansToDegrees(FMath::Atan2(Dir.Y, Dir.X));
-	const float Length = FVector2D::Distance(LiftBottom, LiftTop);
-	const int32 Spans = FMath::CeilToInt(Length / 85.f);
-
-	FMeshKit Tower;
-	Tower.Cyl(FVector(0, 0, -4), FVector(0, 0, 11), 0.42f, 0.3f, 10, Pal::Steel);
-	Tower.Box(FVector(0, 0, 11), FVector(0.22, 3.2, 0.2), Pal::Navy);
-	for (int32 S = -1; S <= 1; S += 2) Tower.Box(FVector(0, S * 2.8, 11.25), FVector(1.3, 0.12, 0.14), Pal::Dark);
-	Tower.Box(FVector(-0.43, 0, 2.6), FVector(0.05, 0.4, 0.4), Pal::Orange, 0.02f);
-	UStaticMesh* TowerMesh = Tower.Build(this, Toon);
-
-	FMeshKit Station;
-	Station.Box(FVector(0, 0, 4.4), FVector(5, 4.2, 0.9), Pal::Red, 0.3f, FVector2D(0.9, 0.85));
-	Station.Box(FVector(0, 0, 5.4), FVector(4.6, 3.7, 0.22), Pal::Snow, 0.18f);
-	Station.Box(FVector(0, 0, 0.8), FVector(0.8, 0.8, 3.2), Pal::Steel, 0.1f);
-	Station.Box(FVector(-3, 6.2, 1.2), FVector(1.5, 1.2, 1.5), Pal::Wood, 0.05f);
-	Station.Box(FVector(-3, 6.2, 2.9), FVector(1.8, 1.5, 0.2), Pal::Snow, 0.15f);
-	Station.Box(FVector(-1.48, 6.2, 1.7), FVector(0.05, 0.8, 0.5), Pal::Glass, 0.02f);
-	UStaticMesh* StationMesh = Station.Build(this, Toon);
-
-	for (int32 I = 0; I <= Spans; ++I)
-	{
-		const FVector2D P = FMath::Lerp(LiftBottom, LiftTop, I / double(Spans));
-		const float Z = F.GroundAt(P.X, P.Y) + F.BaseSnowAt(P.X, P.Y);
-		const bool bEnd = I == 0 || I == Spans;
-		Cable.Add(FVector(P, Z + (bEnd ? 4.4 : 11.3)) * 100.0);
-		Obstacles.Add({ P, bEnd ? 5.5f : 0.7f });
-		Place(bEnd ? StationMesh : TowerMesh, FTransform(FRotator(0, I == 0 ? Yaw : I == Spans ? Yaw + 180 : Yaw, 0), FVector(P, Z) * 100.0));
-	}
-
-	FMeshKit Rope;
-	Rope.Cyl(FVector(0, 0, 0), FVector(1, 0, 0), 0.035f, 0.035f, 4, Pal::Dark);
-	UInstancedStaticMeshComponent* Ropes = NewObject<UInstancedStaticMeshComponent>(this);
-	Ropes->SetupAttachment(RootComponent);
-	Ropes->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Ropes->SetCastShadow(false);
-	Ropes->SetStaticMesh(Rope.Build(this, Toon));
-	Ropes->RegisterComponent();
-	const float Seg = Length / (Spans * 6);
-	for (int32 S = -1; S <= 1; S += 2)
-		for (int32 I = 0; I < Spans * 6; ++I)
-		{
-			const FVector A = CableAt(I * Seg, S), B = CableAt((I + 1) * Seg, S);
-			Ropes->AddInstance(FTransform((B - A).Rotation(), A, FVector((B - A).Size() / 100, 1, 1)), true);
-		}
-
-	FMeshKit Chair;
-	Chair.Cyl(FVector(0, 0, 0), FVector(0, 0, -2.6), 0.04f, 0.04f, 5, Pal::Dark);
-	Chair.Box(FVector(0.05, 0, -3.1), FVector(0.3, 1.15, 0.06), Pal::Navy, 0.03f);
-	Chair.Box(FVector(-0.28, 0, -2.75), FVector(0.05, 1.15, 0.38), Pal::Navy, 0.03f);
-	Chair.Box(FVector(0, 0, -2.45), FVector(0.05, 1.2, 0.05), Pal::Steel, 0.02f);
-	Chairs = NewObject<UInstancedStaticMeshComponent>(this);
-	Chairs->SetupAttachment(RootComponent);
-	Chairs->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Chairs->SetStaticMesh(Chair.Build(this, Toon));
-	Chairs->RegisterComponent();
-	ChairXf.SetNum(2 * FMath::FloorToInt(Length / 24.f));
-	Chairs->AddInstances(ChairXf, false, true);
 }
 
 void ASnowScenery::BuildBase()
@@ -290,6 +213,11 @@ int32 ASnowScenery::Fell(const FVector2D& At, float Radius, const FVector2D& Pus
 	return Count;
 }
 
+bool ASnowScenery::Building(const FVector2D& At, float Radius) const
+{
+	return Obstacles.ContainsByPredicate([&](const FObstacle& O) { return FVector2D::Distance(O.P, At) < O.R + Radius; });
+}
+
 bool ASnowScenery::Collide(FVector2D& At, float Radius, bool bTrees) const
 {
 	bool bHit = false;
@@ -302,6 +230,7 @@ bool ASnowScenery::Collide(FVector2D& At, float Radius, bool bTrees) const
 		bHit = true;
 	};
 	for (const FObstacle& O : Obstacles) Push(O.P, O.R);
+	for (const FVector& L : LiftSolids) Push(FVector2D(L), L.Z);
 	const int32 C = CellIndex(At);
 	if (C >= 0) for (const FThing& T : Cells[C].Things[RockKind]) Push(FVector2D(T.P), 1.1f * T.Scale);
 	if (C >= 0 && bTrees)
@@ -344,22 +273,6 @@ void ASnowScenery::Tick(float Dt)
 		const float A = FMath::Min(1.f, T.Age / 1.1f);
 		const float Angle = FMath::DegreesToRadians(86.f) * A * A * A;
 		M->SetWorldLocationAndRotation(T.Base - FVector(0, 0, 90 * FMath::Max(0.f, T.Age - 3)), FQuat(T.Axis, Angle) * FRotator(0, T.Yaw, 0).Quaternion());
-	}
-
-	if (Chairs)
-	{
-		ChairPhase += Dt * 2.4f;
-		const int32 Per = ChairXf.Num() / 2;
-		const float Length = Per * 24.f;
-		const FVector2D Dir = (LiftTop - LiftBottom).GetSafeNormal();
-		const float Yaw = FMath::RadiansToDegrees(FMath::Atan2(Dir.Y, Dir.X));
-		for (int32 I = 0; I < ChairXf.Num(); ++I)
-		{
-			const bool bUp = I < Per;
-			const float D = FMath::Fmod(ChairPhase + (I % Per) * 24.f, Length);
-			ChairXf[I] = FTransform(FRotator(0, bUp ? Yaw : Yaw + 180, 0), CableAt(bUp ? D : Length - D, bUp ? 1 : -1));
-		}
-		Chairs->BatchUpdateInstancesTransforms(0, ChairXf, true, true, true);
 	}
 }
 

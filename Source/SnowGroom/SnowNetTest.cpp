@@ -13,6 +13,7 @@
 #include "Skier.h"
 #include "SnowGameState.h"
 #include "SnowGear.h"
+#include "SnowLift.h"
 #include "SnowPark.h"
 #include "SnowPlayerController.h"
 #include "SnowRink.h"
@@ -68,6 +69,7 @@ struct FNetTest
 		for (const FGradeLine& L : M.Park->Lines) T.Add(FString::Printf(TEXT("line %d %.2f"), L.Stakes.Num(), L.Stakes.Last().Z));
 		for (const FTrail& R : M.Trails->Trails) T.Add(FString::Printf(TEXT("trail %d %.1f %.2f"), R.Path.Num(), R.Plan, R.Path.Last().Y));
 		for (const FRink& R : M.Rink->Rinks) T.Add(FString::Printf(TEXT("rink %.2f %.2f %.3f %d %d"), R.Pos.X, R.Pos.Y, R.Z, R.Size, (int32)R.Stage()));
+		for (const FLift& L : M.Lifts->Lifts) T.Add(FString::Printf(TEXT("lift %d %.2f %.2f %.2f %.2f %d, %d posts"), (int32)L.Kind, L.Bottom.X, L.Bottom.Y, L.Top.X, L.Top.Y, L.bOn, L.Posts.Num()));
 		T.Add(FString::Printf(TEXT("weather %d %d %d"), M.Sky->Time, M.Sky->bSnowing, M.Gear->bLampsOn));
 		TArray<uint8> Trees;
 		{
@@ -251,6 +253,21 @@ struct FNetTest
 		UE_LOG(LogTemp, Display, TEXT("NETTEST ice within %.1f mm, at least %.2f clear, stage %d"), Worst * 1000, Least, (int32)R.Stage());
 		return R.Frozen() && Worst < 0.005f && Least > 0.95f;
 	}
+	/** Holds the clock at certain times until the other game has got there too. A game may stand still for seconds while it takes a picture. */
+	void Meet()
+	{
+		static constexpr float Times[] = { 2.4f, 5.9f, 12.4f, 13, 13.9f, 16.9f, 17.4f, 20.1f, 23.1f, 23.4f, 24.4f, 25.9f, 27.9f, 35.9f, 37.4f };
+		if (Met >= UE_ARRAY_COUNT(Times) || Clock < Times[Met]) return;
+		FString Name;
+		FParse::Value(FCommandLine::Get(), TEXT("NetOut="), Name);
+		auto Mark = [&](const TCHAR* Who) { return FPaths::ProjectSavedDir() / TEXT("NetTest") / Name / FString::Printf(TEXT("%s.met%d"), Who, Met); };
+		const FString Mine = Mark(bLead ? TEXT("host") : TEXT("guest"));
+		if (!IFileManager::Get().FileExists(*Mine)) FFileHelper::SaveStringToFile(TEXT("here"), *Mine);
+		if (IFileManager::Get().FileExists(*Mark(bLead ? TEXT("guest") : TEXT("host")))) ++Met;
+		else Clock = Times[Met];
+	}
+	int32 Met = 0;
+	bool bSnowed = false;
 	void Skate(ASnowGameState& M, AGroomer& G, AGroomer& Friend, TFunctionRef<void(FKey, bool)> Press)
 	{
 		using EV = AGroomer::EVehicle;
@@ -259,6 +276,7 @@ struct FNetTest
 		auto LookAt = [&](const FVector2D& P) { const FVector2D D = P - G.Here(); G.CamYaw = FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) - G.CamFollow; };
 		auto Shot = [&](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Shots") / FString::Printf(TEXT("rink_%s_%s.png"), Name, Who), true, false); };
 		if (Step < 300) { Step = 300; Clock = 0; }
+		Meet();
 		if (At(300, 1))
 		{
 			const bool bThere = M.Rink->Rinks.Num() == 1 && M.Rink->Rinks[0].Frozen();
@@ -302,8 +320,8 @@ struct FNetTest
 		if (At(303, 12.5f))
 		{
 			Check(TEXT("both have the same flat ice"), Flat(M, 1));
-			if (bLead) F.Sprinkle(R.Pos, 2, 1, 0.4f);
 		}
+		if (bLead && !bSnowed && Clock > 13.1f) { bSnowed = true; F.Sprinkle(R.Pos, 2, 1, 0.4f); }
 		if (At(304, 14))
 		{
 			Check(TEXT("snow on it covers it for both"), F.IceAt(R.Pos.X, R.Pos.Y) < 0.1f);
@@ -480,6 +498,13 @@ struct FNetTest
 			else
 			{
 				Check(TEXT("the host's lamp was there on arrival"), LampAt(M, OldLamp) != INDEX_NONE);
+				Check(TEXT("the mountain has its one chairlift"), M.Lifts->Lifts.Num() == 1 && M.Lifts->Lifts[0].Kind == ELift::Chair);
+				M.Lifts->Preview.Kind = ELift::Drag;
+				auto Around = [](const FVector2D& P, int32 K) { return P + FVector2D(FMath::Cos(K * PI / 4), FMath::Sin(K * PI / 4)) * ((K + 7) / 8) * 8; };
+				for (int32 K = 0; K < 57 && !M.Lifts->bStarted; ++K) M.Lifts->Start(Around(FVector2D(-90, -1790), K));
+				for (int32 K = 0; K < 57 && M.Lifts->bStarted; ++K) { M.Lifts->Aim(Around(FVector2D(-110, -1450), K)); M.Lifts->Place(); }
+				M.Lifts->bPlanning = false;
+				Check(TEXT("the guest builds a drag lift"), M.Lifts->Lifts.Num() == 2);
 				M.Gear->AddCannon(Snow::BaseStation + FVector2D(24, 40), 90);
 				M.Gear->AddLamp(Snow::BaseStation + FVector2D(-20, 12), 10);
 				M.Park->Preview.Origin = Snow::BaseStation + FVector2D(20, 60);
@@ -499,6 +524,8 @@ struct FNetTest
 				Check(TEXT("the guest's trail arrives"), TrailTo(M, FVector2D(0, -1500)) != INDEX_NONE);
 				Check(TEXT("the guest is seen on the snowmobile"), Friend->Vehicle() == AGroomer::EVehicle::Snowmobile && Friend->MySled->bOut);
 				M.Trails->SetWidth(TrailTo(M, FVector2D(0, -1500)), 20);
+				Check(TEXT("so does their lift"), M.Lifts->Lifts.Num() == 2 && M.Lifts->Lifts[1].Kind == ELift::Drag && M.Lifts->Lifts[1].Pace > 0);
+				if (M.Lifts->Lifts.Num() == 2) { M.Lifts->Lifts[1].bOn = false; M.Lifts->Remove(0); }
 				if (const int32 L = LampAt(M, OldLamp); L != INDEX_NONE) M.Gear->RemoveLamp(L);   // the one from before
 				M.Gear->Cannons[0].bOn = true;
 			}
@@ -515,6 +542,7 @@ struct FNetTest
 			Check(TEXT("a lamp the host takes down is gone, the guest's still stands"), LampAt(M, OldLamp) == INDEX_NONE && LampAt(M, Snow::BaseStation + FVector2D(-20, 12)) != INDEX_NONE);
 			const int32 Tr = TrailTo(M, FVector2D(0, -1500));
 			Check(TEXT("the guest's trail is as wide as the host made it"), Tr != INDEX_NONE && M.Trails->Trails[Tr].Plan == 20);
+			Check(TEXT("the host stops one lift and takes the other down"), M.Lifts->Lifts.Num() == 1 && !M.Lifts->Lifts[0].bOn && M.Lifts->Lifts[0].Pace == 0);
 			G.SettleGrains();
 		}
 		if (At(18, 21))

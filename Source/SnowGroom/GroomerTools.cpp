@@ -6,6 +6,7 @@
 #include "Skier.h"
 #include "SnowGameState.h"
 #include "SnowGear.h"
+#include "SnowLift.h"
 #include "SnowPark.h"
 #include "SnowRink.h"
 #include "SnowScenery.h"
@@ -63,10 +64,19 @@ void AGroomer::EachPick(TFunctionRef<void(FPick, const FVector&, float)> Fn) con
 	}
 	if (MySled->bOut && Vehicle() != EVehicle::Snowmobile) Fn({ EPick::Sled, 0 }, FVector(MySled->Pos, MySled->Z + 0.6), 1.4f);
 	if (bRiding) Fn({ EPick::Groomer, 0 }, FVector(Pos, Z + 1.6), 2.8f);
-	const FVector2D L = Mode->Scenery->LiftBottom;
 	// Only their middles; the whole sheet can be clicked, see PickAt.
 	for (int32 I = 0; I < Mode->Rink->Rinks.Num(); ++I) Fn({ EPick::Rink, I }, FVector(Mode->Rink->Rinks[I].Pos, Mode->Rink->Rinks[I].Z + 0.3), 0.01f);
-	Fn({ EPick::Lift, 0 }, FVector(L, F.SurfaceAt(L.X, L.Y) + 3.5), 4.5f);
+	for (int32 I = 0; I < Mode->Lifts->Lifts.Num(); ++I)
+	{
+		// Line says which tower; the first and last are the stations.
+		const FLift& L = Mode->Lifts->Lifts[I];
+		for (int32 K = 0; K < L.Posts.Num(); ++K)
+		{
+			const FLift::FPost& P = L.Posts[K];
+			if (K == 0 || K + 1 == L.Posts.Num()) Fn({ EPick::Lift, I, K }, P.Foot + FVector(0, 0, 3.5), FMath::Max(3.f, L.Spec().StationR * 0.8f));
+			else for (float H = P.Height; H > 0; H -= 2.5f) Fn({ EPick::Lift, I, K }, P.Foot + FVector(0, 0, H), 1.3f);
+		}
+	}
 }
 
 bool AGroomer::PickAnchor(const FPick& Want, FVector& Out) const
@@ -114,7 +124,7 @@ FString AGroomer::PickName(const FPick& P) const
 	case EPick::Sled: return TEXT("Snowmobile");
 	case EPick::Groomer: return TEXT("Groomer");
 	case EPick::Rink: return Mode->Rink->Rinks.IsValidIndex(P.Index) ? Mode->Rink->Rinks[P.Index].Name() : FString();
-	case EPick::Lift: return TEXT("Chairlift");
+	case EPick::Lift: return Mode->Lifts->Lifts.IsValidIndex(P.Index) ? Mode->Lifts->Lifts[P.Index].Spec().Name : FString();
 	default: return FString();
 	}
 }
@@ -127,13 +137,13 @@ void AGroomer::SetTool(ETool To)
 	ToolTurn = 0;
 	bToolAimed = false;
 	Selected = FPick();
-	Mode->Park->bPlanning = Mode->Rink->bPlanning = false;
+	Mode->Park->bPlanning = Mode->Rink->bPlanning = Mode->Lifts->bPlanning = Mode->Lifts->bStarted = false;
 	Mode->Gear->ShowGhost(0, FVector2D::ZeroVector, 0);
 	EditRelease();
 	EditIndex = HotPoint = INDEX_NONE;
 	EditPast.Reset();
-	// Runs, lights and rinks are laid out over the whole hill, which is best seen from above it.
-	if (Tool == ETool::Trail || Tool == ETool::Lamp || Tool == ETool::Rink || Tool == ETool::Reshape) SetFly(true, true);
+	// Runs, lights, rinks and lifts are laid out over the whole hill, which is best seen from above it.
+	if (Tool == ETool::Trail || Tool == ETool::Lamp || Tool == ETool::Rink || Tool == ETool::Lift || Tool == ETool::Reshape) SetFly(true, true);
 	else if (Tool == ETool::None && bFlyForTool) SetFly(false);
 }
 
@@ -298,6 +308,7 @@ void AGroomer::ToolMove(const FVector& P)
 	Mode->Gear->ShowGhost(Tool == ETool::Lamp ? 1 : Tool == ETool::Cannon ? 2 : 0, P2, ToolYaw(P2));
 	Mode->Park->bPlanning = Tool == ETool::Jump;
 	Mode->Rink->bPlanning = Tool == ETool::Rink;
+	if (Tool == ETool::Lift) Mode->Lifts->Aim(P2);
 	if (Tool == ETool::Rink)
 	{
 		Mode->Rink->Preview.Pos = P2;
@@ -357,6 +368,16 @@ bool AGroomer::ClickWorld(const FVector& O, const FVector& D)
 		Say(TEXT("Rink planned - level it with the blade down, then click it to flood"));
 		break;
 	}
+	case ETool::Lift:
+	{
+		ASnowLift& Lf = *Mode->Lifts;
+		const bool bFirst = !Lf.bStarted;
+		const FString Why = bFirst ? Lf.Start(P2) : Lf.Place();
+		if (!Why.IsEmpty()) Say(Why);
+		else if (bFirst) Say(TEXT("One station down - now click where the other goes"));
+		else Say(FString::Printf(TEXT("%s up and running - %.0f m, %d towers"), Lf.Lifts.Last().Spec().Name, Lf.Lifts.Last().Length, Lf.Lifts.Last().Posts.Num() - 2));
+		break;
+	}
 	case ETool::Stake:
 		// The grade starts as the snow lies; stakes are raised and lowered from there.
 		if (!Mode->Park->PlantStake(FVector(P2, F.SurfaceAt(P2.X, P2.Y)))) Say(TEXT("Too close to the last stake"));
@@ -389,6 +410,7 @@ void AGroomer::CancelClick()
 	if (EditRemove()) return;
 	if (Tool == ETool::Stake && Mode->Park->bLineOpen) Mode->Park->EndLine();   // first finishes the line, then the tool
 	else if (bDrawingTrail) FinishTrail();
+	else if (Mode->Lifts->bStarted) Mode->Lifts->bStarted = false;   // the station first, then the tool
 	else if (Tool != ETool::None) SetTool(ETool::None);
 	Selected = FPick();
 }
@@ -456,6 +478,20 @@ void AGroomer::DoPick(EAct Act)
 			Selected = FPick();
 		}
 	}
+	if (P.Kind == EPick::Lift)
+	{
+		FLift& L = Mode->Lifts->Lifts[P.Index];
+		if (Act == EAct::Toggle)
+		{
+			L.bOn = !L.bOn;
+			Say(FString::Printf(TEXT("%s %s"), L.Spec().Name, L.bOn ? TEXT("starting") : TEXT("stopping")));
+		}
+		if (Act == EAct::Remove)
+		{
+			Mode->Lifts->Remove(P.Index);
+			Selected = FPick();
+		}
+	}
 	if (P.Kind == EPick::Design)
 	{
 		const FSnowDesign D = Park.Designs[P.Index];
@@ -476,18 +512,32 @@ void AGroomer::DoPick(EAct Act)
 		Selected = FPick();
 		if (P.Kind == EPick::Groomer) SwitchTo(EVehicle::Groomer);
 		if (P.Kind == EPick::Sled) SwitchTo(EVehicle::Snowmobile, true);
-		if (P.Kind == EPick::Lift) RideLift();
+		if (P.Kind == EPick::Lift) RideLift(P.Index);
 		if (P.Kind == EPick::Rink) GoSkating(P.Index);
 	}
 }
 
-void AGroomer::RideLift()
+void AGroomer::RideLift(int32 I)
 {
+	if (I == INDEX_NONE) I = Mode->Lifts->Nearest(Here());
+	if (!Mode->Lifts->Lifts.IsValidIndex(I))
+	{
+		Say(TEXT("No lift to ride - build one with the Lifts tool"));
+		return;
+	}
+	const FLift& L = Mode->Lifts->Lifts[I];
+	if (!L.bOn)
+	{
+		Say(TEXT("That lift is standing still - start it first"));
+		return;
+	}
 	if (!bSkiing) SwitchTo(EVehicle::Skis);
 	else EndTow();
 	// Unloads beside the top station, facing down the hill.
-	const FVector2D Dn = (Mode->Scenery->LiftBottom - Mode->Scenery->LiftTop).GetSafeNormal();
-	MySkis->PlaceAt(Mode->Scenery->LiftTop + Dn * 9 + FVector2D(-Dn.Y, Dn.X) * 7, YawOf(Dn));
+	const FVector2D Dn = -L.Dir();
+	FVector2D P = L.Top + Dn * (L.Spec().StationR + 3.5) + FVector2D(-Dn.Y, Dn.X) * 7;
+	Mode->Scenery->Collide(P, 1.2f, true);
+	MySkis->PlaceAt(P, YawOf(Dn));
 	CamFollow = HereYaw();
 	CamSmooth = Here3() * 100;
 	Say(TEXT("Top of the lift - enjoy the run"));

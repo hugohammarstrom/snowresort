@@ -26,6 +26,7 @@
 #include "SnowGear.h"
 #include "SnowHud.h"
 #include "SnowPark.h"
+#include "SnowLift.h"
 #include "SnowRink.h"
 #include "SnowScenery.h"
 #include "SnowSky.h"
@@ -475,8 +476,8 @@ void AGroomer::ReadInput(float Dt)
 	}
 
 	// --- Tools and camera
-	const FKey Slots[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine };
-	for (int32 I = 0; I < 9; ++I) if (Hit(Slots[I]) && Tool != (ETool)I) SetTool((ETool)I);   // slots follow the order of ETool
+	const FKey Slots[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine, EKeys::Zero };
+	for (int32 I = 0; I < UE_ARRAY_COUNT(Slots); ++I) if (Hit(Slots[I]) && Tool != (ETool)I) SetTool((ETool)I);   // slots follow the order of ETool
 	MouseInput(Dt);
 	CamYaw += Axis(EKeys::Gamepad_RightX) * 110 * Dt;
 	CamPitch = FMath::Clamp(CamPitch + Axis(EKeys::Gamepad_RightY) * 70 * Dt, -80.f, 25.f);
@@ -1428,7 +1429,7 @@ void AGroomer::Tick(float Dt)
 	}
 	KeepClear();
 	SendPose(Dt);
-	Mode->Gear->bPaused = Mode->Rink->bPaused = bPaused && !Mode->Networked();
+	Mode->Gear->bPaused = Mode->Rink->bPaused = Mode->Lifts->bPaused = bPaused && !Mode->Networked();
 	float Blow = 0;
 	for (const FSnowCannon& C : Mode->Gear->Cannons) if (C.bOn) Blow = FMath::Max(Blow, 1 / (1 + FMath::Square((float)FVector2D::Distance(C.Pos, Here()) / 22)));
 	Heard.Blow = Blow;
@@ -1440,6 +1441,7 @@ void AGroomer::Tick(float Dt)
 void AGroomer::InputTest(float Dt)
 {
 	if (FParse::Param(FCommandLine::Get(), TEXT("Rink"))) return RinkTest(Dt);
+	if (FParse::Param(FCommandLine::Get(), TEXT("Lifts"))) return LiftTest(Dt);
 	// Presses real keys through the player controller, then checks what the game did with them.
 	APlayerController* PC = CastChecked<APlayerController>(GetController());
 	auto Press = [&](FKey K, bool bDown) { PC->InputKey(FInputKeyEventArgs::CreateSimulated(K, bDown ? IE_Pressed : IE_Released, bDown ? 1.f : 0.f)); };
@@ -2084,6 +2086,215 @@ void AGroomer::RinkTest(float Dt)
 		FPlatformMisc::RequestExit(false);
 		Mode = nullptr;
 	}
+}
+
+void AGroomer::LiftTest(float Dt)
+{
+	// Lifts laid out with clicks and buttons, then checked against the ground, the forest and a save.
+	APlayerController* PC = CastChecked<APlayerController>(GetController());
+	auto Press = [&](FKey K, bool bDown) { PC->InputKey(FInputKeyEventArgs::CreateSimulated(K, bDown ? IE_Pressed : IE_Released, bDown ? 1.f : 0.f)); };
+	auto Check = [](const TCHAR* What, bool bOk) { UE_LOG(LogTemp, Display, TEXT("TEST %s: %s"), What, bOk ? TEXT("OK") : TEXT("FAILED")); };
+	FSnowField& Fd = Mode->Terrain->Field;
+	ASnowLift& Lf = *Mode->Lifts;
+	auto ClickAt = [&](const FVector2D& P)
+	{
+		const FVector To(P, Fd.SurfaceAt(P.X, P.Y)), From = To + FVector(-6, -8, 30);
+		return ClickWorld(From, (To - From).GetSafeNormal());
+	};
+	// The mountain decides which spots are flat enough, so look around the wanted one.
+	auto ClickNear = [&](const FVector2D& P, TFunctionRef<bool()> Done)
+	{
+		for (int32 R = 0; R < 8; ++R) for (int32 A = 0; A < (R ? 8 : 1); ++A)
+		{
+			ClickAt(P + FVector2D(FMath::Cos(A * PI / 4), FMath::Sin(A * PI / 4)) * R * 8);
+			if (Done()) return true;
+		}
+		UE_LOG(LogTemp, Display, TEXT("TEST nowhere near (%.0f %.0f) for a station: %s"), P.X, P.Y, *Toast);
+		return false;
+	};
+	auto Build = [&](const FVector2D& A, const FVector2D& B)
+	{
+		const int32 Was = Lf.Lifts.Num();
+		return ClickNear(A, [&] { return Lf.bStarted; }) && ClickNear(B, [&] { return Lf.Lifts.Num() > Was; });
+	};
+	static double PhaseWas = 0;
+	DemoTime += Dt;
+	const float T = DemoTime;
+	if (JumpPass == 0 && T > 0.5f)
+	{
+		JumpPass = 1;
+		Check(TEXT("the mountain comes with a chairlift"), Lf.Lifts.Num() == 1 && Lf.Lifts[0].Kind == ELift::Chair && !Lf.Lifts[0].bRough);
+		PhaseWas = Lf.Lifts[0].Phase;
+		Press(EKeys::Zero, true);
+	}
+	if (JumpPass == 1 && T > 0.9f)
+	{
+		JumpPass = 2;
+		Press(EKeys::Zero, false);
+		Check(TEXT("0 takes the lift tool and flies"), Tool == ETool::Lift && bFly);
+		Check(TEXT("carriers move"), Lf.Lifts[0].Phase > PhaseWas + 0.5);
+		SetTool(ETool::None);
+		Check(TEXT("HUD: Lifts button"), ClickHudButton(TEXT("Lifts")) && Tool == ETool::Lift);
+	}
+	if (JumpPass == 2 && T > 1.3f)
+	{
+		JumpPass = 3;
+		Check(TEXT("HUD: Drag lift"), ClickHudButton(TEXT("LiftDrag")) && Lf.Preview.Kind == ELift::Drag);
+		ClickAt(Snow::BaseStation + FVector2D(8, -34));
+		Check(TEXT("no station in the garage"), !Lf.bStarted);
+		ClickNear(FVector2D(-90, -1790), [&] { return Lf.bStarted; });
+		const FVector2D First = Lf.Preview.Bottom;
+		ClickAt(First + FVector2D(0, 20));
+		Check(TEXT("too short is refused"), Lf.bStarted && Lf.Lifts.Num() == 1);
+		ClickAt(FVector2D(330, -1000));
+		Check(TEXT("lifts cannot cross"), Lf.bStarted && Lf.Lifts.Num() == 1);
+		CancelClick();
+		Check(TEXT("right click takes the station up again"), !Lf.bStarted && Tool == ETool::Lift);
+		Check(TEXT("a drag lift goes up"), Build(FVector2D(-90, -1790), FVector2D(-110, -1450)));
+		Check(TEXT("HUD: Chairlift"), ClickHudButton(TEXT("LiftChair")) && Lf.Preview.Kind == ELift::Chair);
+		// From the top down, which must come to the same thing.
+		Check(TEXT("a chairlift goes up"), Build(FVector2D(-260, -1100), FVector2D(-220, -1790)));
+		Check(TEXT("HUD: Gondola"), ClickHudButton(TEXT("LiftGondola")) && Lf.Preview.Kind == ELift::Gondola);
+		Check(TEXT("a gondola goes up"), Build(FVector2D(-360, -1790), FVector2D(-480, -500)));
+		for (const FLift& L : Lf.Lifts)
+		{
+			float Least = MAX_flt, Widest = 0;
+			for (float At = 0; At <= L.Length; At += 1)
+			{
+				const FVector P = L.RopeAt(At, 0);
+				Least = FMath::Min(Least, float(P.Z) - Fd.SurfaceAt(P.X, P.Y) - L.Spec().Hang);
+			}
+			for (int32 I = 1; I < L.Posts.Num(); ++I) Widest = FMath::Max(Widest, L.Posts[I].At - L.Posts[I - 1].At);
+			float Jump = 0;
+			for (float S = 0; S < L.Loop(); S += 0.5f) Jump = FMath::Max(Jump, FVector::Distance(L.CarrierAt(S).GetLocation(), L.CarrierAt(S + 0.5f).GetLocation()) / 100);
+			UE_LOG(LogTemp, Display, TEXT("TEST %s: %.0f m, %.0f m up, %d towers, widest span %.0f m, at least %.1f m under the carriers: OK"), L.Spec().Name, L.Length, L.Drop, L.Posts.Num() - 2, Widest, Least);
+			Check(TEXT("  it goes up, clear of the snow, in one unbroken loop"), L.Drop > 0 && Least > -0.2f && Widest <= L.Spec().Span + 0.1f && Jump < 1.2f);
+		}
+	}
+	if (JumpPass == 3 && T > 18)
+	{
+		JumpPass = 4;
+		int32 Left = 0;
+		for (const FLift& L : Lf.Lifts) for (float At = 0; At < L.Length; At += 4) Left += Mode->Scenery->Fell(L.Bottom + L.Dir() * At, 3, L.Dir());
+		Check(TEXT("the trees along the lines are gone"), Left == 0);
+		SetTool(ETool::None);
+		const FLift L = Lf.Lifts.Last();
+		FVector2D Q = FVector2D(L.Posts[1].Foot) + FVector2D(0.1, 0);
+		Check(TEXT("towers are solid"), Mode->Scenery->Collide(Q, 1) && FVector2D::Distance(Q, FVector2D(L.Posts[1].Foot)) > 1.2);
+		ClickAt(L.Top);
+		Check(TEXT("a click on a station opens its menu"), Selected.Kind == EPick::Lift && Selected.Index == Lf.Lifts.Num() - 1);
+		DoPick(EAct::Toggle);
+	}
+	if (JumpPass == 4 && T > 25.5f)
+	{
+		JumpPass = 5;
+		const int32 I = Lf.Lifts.Num() - 1;
+		Check(TEXT("a stopped lift stands still"), !Lf.Lifts[I].bOn && Lf.Lifts[I].Pace == 0);
+		RideLift(I);
+		Check(TEXT("nobody rides a stopped lift"), !bSkiing);
+		TArray<uint8> Bytes;
+		FMemoryWriter Wr(Bytes);
+		Lf.Serialize(Wr);
+		const TArray<FLift> Was = Lf.Lifts;
+		FMemoryReader Rd(Bytes);
+		Lf.Serialize(Rd);
+		bool bSame = !Rd.IsError() && Lf.Lifts.Num() == Was.Num();
+		for (int32 K = 0; bSame && K < Was.Num(); ++K) bSame = Lf.Lifts[K].Kind == Was[K].Kind && Lf.Lifts[K].Top == Was[K].Top && Lf.Lifts[K].bOn == Was[K].bOn && Lf.Lifts[K].Posts.Num() == Was[K].Posts.Num();
+		Check(TEXT("saved lifts come back as they were"), bSame);
+		Selected = { EPick::Lift, I };
+		DoPick(EAct::Toggle);
+		Selected = { EPick::Lift, I };
+		DoPick(EAct::Use);
+		Check(TEXT("skis on at the top of the lift"), bSkiing && FVector2D::Distance(Here(), Lf.Lifts[I].Top) < 25);
+		const FVector2D Foot(Lf.Lifts[I].Posts[1].Foot);
+		SwitchTo(EVehicle::Groomer);
+		Selected = { EPick::Lift, I };
+		DoPick(EAct::Remove);
+		FVector2D Q = Foot + FVector2D(0.1, 0);
+		Check(TEXT("a removed lift leaves nothing to run into"), Lf.Lifts.Num() == I && Selected.Kind == EPick::None && !Mode->Scenery->Collide(Q, 1));
+		while (Lf.Lifts.Num()) Lf.Remove(0);
+		RideLift();
+		Check(TEXT("without lifts there is nothing to ride"), !bSkiing);
+		UE_LOG(LogTemp, Display, TEXT("TEST done"));
+		FPlatformMisc::RequestExit(false);
+		Mode = nullptr;
+	}
+}
+
+void AGroomer::LiftDemo(float Dt)
+{
+	// One of each side by side, seen from the air and close up.
+	const float Old = DemoTime;
+	DemoTime += Dt;
+	const float T = DemoTime;
+	ASnowLift& Lf = *Mode->Lifts;
+	auto At = [&](float When) { return Old < When && T >= When; };
+	auto Shoot = [&](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Shots") / Name, true, false); };
+	auto Eyes = [&](const FVector2D& P, float High, const FVector& Goal)
+	{
+		FlyPos = FVector(P, Mode->Terrain->Field.SurfaceAt(P.X, P.Y) + High);
+		FlyHeight = High;
+		FlyShown = FlyPos;
+		const FRotator R = (Goal - FlyPos).Rotation();
+		CamYaw = R.Yaw - CamFollow;
+		CamPitch = R.Pitch;
+	};
+	struct FWant { ELift Kind; FVector2D A, B; };
+	const FWant Want[] = { { ELift::Drag, { -90, -1790 }, { -110, -1450 } }, { ELift::Chair, { -220, -1790 }, { -260, -1100 } }, { ELift::Gondola, { -360, -1790 }, { -480, -500 } } };
+	Throttle = Steer = 0;
+	bHelp = false;
+	if (At(0.1f))
+	{
+		SetTool(ETool::Lift);
+		for (int32 I = 0; I < 3; ++I)
+		{
+			Lf.Preview.Kind = Want[I].Kind;
+			for (int32 K = 0; K < 57 && !Lf.bStarted; ++K) Lf.Start(Want[I].A + FVector2D(FMath::Cos(K * PI / 4), FMath::Sin(K * PI / 4)) * ((K + 7) / 8) * 8);
+			if (I == 2) break;   // the gondola stays a plan for the first picture
+			for (int32 K = 0; K < 57 && Lf.bStarted; ++K) { Lf.Aim(Want[I].B + FVector2D(FMath::Cos(K * PI / 4), FMath::Sin(K * PI / 4)) * ((K + 7) / 8) * 8); Lf.Place(); }
+		}
+	}
+	if (T < 4)
+	{
+		ToolMove(FVector(Want[2].B, 0));
+		Eyes(FVector2D(-330, -1900), 45, FVector(-370, -1600, Mode->Terrain->Field.SurfaceAt(-370, -1600)));
+		if (At(3)) Shoot(TEXT("a0_plan.png"));
+		return;
+	}
+	if (At(4))
+	{
+		for (int32 K = 0; K < 57 && Lf.bStarted; ++K) { Lf.Aim(Want[2].B + FVector2D(FMath::Cos(K * PI / 4), FMath::Sin(K * PI / 4)) * ((K + 7) / 8) * 8); Lf.Place(); }
+		UE_LOG(LogTemp, Display, TEXT("DEMO %d lifts, last word: %s %s"), Lf.Lifts.Num(), *Lf.Why, *Toast);
+		SetTool(ETool::None);
+		SetFly(true);
+		if (Lf.Lifts.Num() < 4) { FPlatformMisc::RequestExit(false); Mode = nullptr; return; }
+	}
+	// Bottom station, then a tower, for each.
+	const int32 Shot = FMath::FloorToInt32((T - 4) / 2);
+	if (Shot < 6)
+	{
+		const FLift& L = Lf.Lifts[1 + Shot / 2];
+		const FVector2D D = L.Dir(), R(-D.Y, D.X);
+		const FLift::FPost& P = L.Posts[Shot % 2 ? 2 : 0];
+		if (Shot % 2) Eyes(FVector2D(P.Foot) - D * 24 + R * 12, 6, P.Foot + FVector(0, 0, P.Height - 2));
+		else Eyes(FVector2D(P.Foot) + D * 17 + R * 17, 7, P.Foot + FVector(0, 0, 3));
+		static const TCHAR* Names[] = { TEXT("a1_drag_station.png"), TEXT("a2_drag_line.png"), TEXT("a3_chair_station.png"), TEXT("a4_chair_line.png"), TEXT("a5_gondola_station.png"), TEXT("a6_gondola_line.png") };
+		if (At(4 + Shot * 2 + 1.5f)) Shoot(Names[Shot]);
+		return;
+	}
+	if (T < 20)
+	{
+		Eyes(FVector2D(-200, -1960), 70, FVector(-260, -1400, Mode->Terrain->Field.SurfaceAt(-260, -1400)));
+		if (At(19)) Shoot(TEXT("a7_all.png"));
+		return;
+	}
+	const FLift& G = Lf.Lifts[3];
+	Eyes(G.Bottom + FVector2D(24, -34), 14, G.Posts[0].Foot + FVector(0, 0, 4));
+	if (At(20.2f)) Selected = { EPick::Lift, 3 };
+	if (At(21)) Shoot(TEXT("a8_menu.png"));
+	if (At(21.5f)) { Selected = FPick(); bMap = true; }
+	if (At(22.5f)) Shoot(TEXT("a9_map.png"));
+	if (At(23.2f)) { FPlatformMisc::RequestExit(false); Mode = nullptr; }
 }
 
 void AGroomer::UiDemo(float Dt)
@@ -3166,6 +3377,7 @@ void AGroomer::Demo(float Dt)
 	if (FParse::Param(FCommandLine::Get(), TEXT("Ski"))) return SkiDemo(Dt);
 	if (FParse::Param(FCommandLine::Get(), TEXT("Skijor"))) return SkijorDemo(Dt);
 	if (FParse::Param(FCommandLine::Get(), TEXT("Rink")) || FParse::Param(FCommandLine::Get(), TEXT("Skate"))) return RinkDemo(Dt);
+	if (FParse::Param(FCommandLine::Get(), TEXT("Lifts"))) return LiftDemo(Dt);
 	if (FParse::Param(FCommandLine::Get(), TEXT("Ui"))) return UiDemo(Dt);
 	FSnowField& F = Mode->Terrain->Field;
 	if (DemoTime == 0)

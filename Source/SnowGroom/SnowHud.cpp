@@ -10,6 +10,7 @@
 #include "Walker.h"
 #include "SnowGameState.h"
 #include "SnowGear.h"
+#include "SnowLift.h"
 #include "SnowPark.h"
 #include "SnowRink.h"
 #include "SnowScenery.h"
@@ -257,6 +258,24 @@ public:
 			};
 			if (Mode->Rink->bPlanning) Outline(Mode->Rink->Preview, Mode->Rink->bBlocked ? FLinearColor(1, 0.12f, 0.08f) : FLinearColor(0.1f, 0.65f, 1));
 			for (const FRink& R : Mode->Rink->Rinks) if (R.Flood <= 0 && FVector2D::Distance(R.Pos, Cat.Eye()) < 250) Outline(R, FLinearColor(1, 0.45f, 0.05f));
+			if (const FLift& Lf = Mode->Lifts->Preview; Mode->Lifts->bPlanning && Mode->Lifts->bStarted)
+			{
+				const FLinearColor C = Mode->Lifts->Why.IsEmpty() ? FLinearColor(0.1f, 0.65f, 1) : FLinearColor(1, 0.12f, 0.08f);
+				if (Lf.Posts.Num() < 2) Trace({ Up(Lf.Bottom), Up(Lf.Top) }, C);
+				else for (const float Side : { -1.f, 1.f })
+				{
+					TArray<FVector> W;
+					for (int32 I = 0; I + 1 < Lf.Posts.Num(); ++I) for (int32 K = 0; K < 6; ++K) W.Add(Lf.RopeAt(FMath::Lerp(Lf.Posts[I].At, Lf.Posts[I + 1].At, K / 6.f), Side));
+					W.Add(Lf.RopeAt(Lf.Length, Side));
+					Trace(W, C);
+				}
+				for (const FLift::FPost& P : Lf.Posts)
+				{
+					const FVector Mast = P.Foot + FVector(0, 0, P.Height);
+					Trace({ P.Foot, Mast }, C);
+					Trace({ Lf.RopeAt(P.At, -1), Lf.RopeAt(P.At, 1) }, C);
+				}
+			}
 			// From the air every finished run is drawn on the hill, in the colour of its grade.
 			if (Cat.bFly || Cat.Editing())
 				for (const FTrail& Tr : Mode->Trails->Trails)
@@ -362,7 +381,13 @@ public:
 		FSlateDrawElement::MakeBox(Out, L + 4, G.ToPaintGeometry(FVector2D(M + 24, M + 24), FSlateLayoutTransform(Org - FVector2D(12, 12))), &BezelBrush, ESlateDrawEffect::None, Bezel);
 		FSlateDrawElement::MakeBox(Out, L + 5, G.ToPaintGeometry(FVector2D(M, M), FSlateLayoutTransform(Org)), &MapBrush);
 		auto Line = [&](const TArray<FVector2D>& P, FLinearColor C, float W, int32 Layer) { if (P.Num() > 1) FSlateDrawElement::MakeLines(Out, Layer, G.ToPaintGeometry(), P, ESlateDrawEffect::None, C, true, W); };
-		Line({ On(Mode->Scenery->LiftBottom), On(Mode->Scenery->LiftTop) }, Ink, 2.5f, L + 6);
+		for (const FLift& Lf : Mode->Lifts->Lifts)
+		{
+			const FVector2D A = On(Lf.Bottom), B = On(Lf.Top);
+			Line({ A, B }, Ink, 2.5f, L + 6);
+			for (const FVector2D& P : { A, B }) Line({ P - FVector2D(3, 0), P + FVector2D(3, 0) }, Ink, 6, L + 6);
+			Label((A + B) / 2, FString(Lf.Spec().Name).ToUpper(), 8, Lf.bOn ? FLinearColor::White : FLinearColor(1, 0.55f, 0.1f), L + 9);
+		}
 		for (const FTrail& Tr : Mode->Trails->Trails)
 		{
 			TArray<FVector2D> P;
@@ -550,7 +575,7 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameState* Mode)
 		B->SetContent(SNew(SBorder).BorderImage(Look(B, IsOn, &SlotOn, &SlotHover, &SlotOff)).Padding(0)[SNew(SOverlay)
 			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center).Padding(0, 0, 0, 7)[SNew(SBox).WidthOverride(27).HeightOverride(27)[SNew(SIcon).Lines(Lines).Color(TAttribute<FLinearColor>::CreateLambda([IsOn] { return IsOn() ? Ink : FLinearColor(0.88f, 0.89f, 0.92f); }))]]
 			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0, 0, 0, 3)[SNew(STextBlock).Text(T(Name)).Font(Font(7)).ColorAndOpacity(Pick(Ink, FLinearColor(0.55f, 0.56f, 0.60f)))]
-			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(4, 2)[SNew(STextBlock).Text(T(Number ? FString::FromInt(Number) : FString())).Font(Font(7)).ColorAndOpacity(Pick(Faint, FLinearColor(0.42f, 0.43f, 0.47f)))]]);
+			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(4, 2)[SNew(STextBlock).Text(T(Number ? FString::FromInt(Number % 10) : FString())).Font(Font(7)).ColorAndOpacity(Pick(Faint, FLinearColor(0.42f, 0.43f, 0.47f)))]]);
 		Buttons.Add(Name, B);
 		return SNew(SBox).WidthOverride(60).HeightOverride(56).Padding(FMargin(1, 0))[B];
 	};
@@ -671,7 +696,17 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameState* Mode)
 		[M](AGroomer&, ASnowGameState& G) { G.Trails->NextWidth = M; if (G.Trails->Active()) G.Trails->SetWidth(G.Trails->Trails.Num() - 1, M); },
 		[M](const AGroomer&, ASnowGameState& G) { return FMath::IsNearlyEqual(G.Trails->NextWidth, M, 0.5f); }); };
 	auto Sheet = [=](const TCHAR* Label, const TCHAR* Name, int32 S) { return Small(T(Label), Name, [S](AGroomer&, ASnowGameState& M) { M.Rink->Preview.Size = S; }, [S](const AGroomer&, ASnowGameState& M) { return M.Rink->Preview.Size == S; }); };
+	auto Haul = [=](const TCHAR* Name, ELift K) { return Small(T(ASnowLift::Spec(K).Name), Name, [K](AGroomer&, ASnowGameState& M) { M.Lifts->Preview.Kind = K; }, [K](const AGroomer&, ASnowGameState& M) { return M.Lifts->Preview.Kind == K; }); };
 	TSharedRef<SWidget> Options = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)[SNew(SBox).Visibility(ShowUi(ToolIs(ETool::Lift)))[SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()[Line({ Haul(TEXT("LiftDrag"), ELift::Drag), Haul(TEXT("LiftChair"), ELift::Chair), Haul(TEXT("LiftGondola"), ELift::Gondola) })]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[Txt(Bind([](const AGroomer&, ASnowGameState& M)
+			{
+				const FLift& L = M.Lifts->Preview;
+				if (!M.Lifts->bStarted) return FString::Printf(TEXT("up to %.0f m long   %.1f m/s"), L.Spec().Longest, L.Spec().Pace);
+				if (!M.Lifts->Why.IsEmpty()) return M.Lifts->Why;
+				return FString::Printf(TEXT("%.0f m long   %.0f m up   %d towers   %.0f min ride"), L.Length, L.Drop, FMath::Max(0, L.Posts.Num() - 2), FMath::Max(1.f, L.Minutes()));
+			}), 11)]]]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)[SNew(SBox).Visibility(ShowUi(ToolIs(ETool::Jump)))[SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()[Line({ Shape(TEXT("Kicker"), EFeature::Kicker), Shape(TEXT("Tabletop"), EFeature::Tabletop), Shape(TEXT("Roller"), EFeature::Roller), Shape(TEXT("Berm"), EFeature::Berm) })]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[Line({ Size(TEXT("S"), 0), Size(TEXT("M"), 1), Size(TEXT("L"), 2) })]
@@ -687,6 +722,7 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameState* Mode)
 			case ETool::Jump: case ETool::Lamp: case ETool::Cannon: case ETool::Rink: return FString(TEXT("Click to place     Scroll to turn     Right-click when done"));
 			case ETool::Stake: return FString(M.Park->bLineOpen ? TEXT("Click for the next stake     Right-click ends the line") : TEXT("Click where the graded line should start"));
 			case ETool::Trail: return FString(G.bDrawingTrail ? TEXT("Click along the run     Scroll for width     Right-click opens the trail") : TEXT("Click where the trail should start     Scroll for width"));
+			case ETool::Lift: return FString(M.Lifts->bStarted ? TEXT("Click for the other station     Right-click to start over") : TEXT("Click where one station goes     Right-click when done"));
 			case ETool::Reshape: return FString(TEXT("Drag points     Click to add one     Right-click one to remove it"));
 			case ETool::Pile: return FString(TEXT("Click where the snow should land     Right-click when done"));
 			case ETool::Remove: return FString(TEXT("Click things to remove them     Right-click when done"));
@@ -730,7 +766,16 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameState* Mode)
 			Small(T(TEXT("Remove")), TEXT("RinkRemove"), [](AGroomer& G, ASnowGameState&) { G.DoPick(EAct::Remove); }, Never) })]
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Sled, { Act(TEXT("Ride"), EAct::Use) })]
 		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Groomer, { Act(TEXT("Drive"), EAct::Use) })]
-		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Lift, { Act(TEXT("Ski from the top"), EAct::Use) })];
+		+ SVerticalBox::Slot().AutoHeight()[Pane(EPick::Lift, {
+			Txt(Bind([](const AGroomer& G, ASnowGameState& M)
+			{
+				if (!M.Lifts->Lifts.IsValidIndex(G.Selected.Index)) return FString();
+				const FLift& L = M.Lifts->Lifts[G.Selected.Index];
+				return FString::Printf(TEXT("%.0f m long   %.0f m up\n%d towers   %.0f min ride"), L.Length, L.Drop, L.Posts.Num() - 2, FMath::Max(1.f, L.Minutes()));
+			}), 11),
+			Act(TEXT("Ski from the top"), EAct::Use),
+			Small(Bind([](const AGroomer& G, ASnowGameState& M) { return FString(M.Lifts->Lifts.IsValidIndex(G.Selected.Index) && M.Lifts->Lifts[G.Selected.Index].bOn ? TEXT("Stop") : TEXT("Start")); }), TEXT("LiftToggle"), [](AGroomer& G, ASnowGameState&) { G.DoPick(EAct::Toggle); }, Never),
+			Small(T(TEXT("Remove")), TEXT("LiftRemove"), [](AGroomer& G, ASnowGameState&) { G.DoPick(EAct::Remove); }, Never) })];
 	auto MenuAt = TAttribute<FVector2D>::CreateLambda([W]
 	{
 		FVector At;
@@ -765,7 +810,8 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameState* Mode)
 			Slot(6, TEXT("Cannon"), TEXT("4,15 7,9 14,11 12,18 4,15;8,17 8,21;4,21 13,21;16,10 18,9;17,13 20,13;19,6 21,5;21,10 22,10;20,17 21,18"), TEXT("Place a snow cannon"), Use(ETool::Cannon), InHand(ETool::Cannon)),
 			Slot(7, TEXT("Snow"), TEXT("2,20 8,13 11,15 15,10 22,20 2,20;8,4 8,8;6,6 10,6;17,3 17,7;15,5 19,5"), TEXT("Order a pile of snow"), Use(ETool::Pile), InHand(ETool::Pile)),
 			Slot(8, TEXT("Remove"), TEXT("5,7 19,7;9,7 9,4 15,4 15,7;6,7 7,21 17,21 18,7;10,11 10,17;14,11 14,17"), TEXT("Remove placed things"), Use(ETool::Remove), InHand(ETool::Remove)),
-			Slot(9, TEXT("Rink"), TEXT("6,6 18,6 21,9 21,15 18,18 6,18 3,15 3,9 6,6;12,6 12,18;14,12 13,14 11,14 10,12 11,10 13,10 14,12"), TEXT("Plan an ice rink"), Use(ETool::Rink), InHand(ETool::Rink)) })];
+			Slot(9, TEXT("Rink"), TEXT("6,6 18,6 21,9 21,15 18,18 6,18 3,15 3,9 6,6;12,6 12,18;14,12 13,14 11,14 10,12 11,10 13,10 14,12"), TEXT("Plan an ice rink"), Use(ETool::Rink), InHand(ETool::Rink)),
+			Slot(10, TEXT("Lifts"), TEXT("2,9 22,3;12,6 12,11;7,11 17,11 18,13 18,18 16,20 8,20 6,18 6,13 7,11;6,15 18,15;12,11 12,15"), TEXT("Build a drag lift, a chairlift or a gondola"), Use(ETool::Lift), InHand(ETool::Lift)) })];
 	TSharedRef<SWidget> World = Bar({
 		Slot(0, TEXT("All lamps"), TEXT("12,3 16,5 17,9 14,13 14,16 10,16 10,13 7,9 8,5 12,3;10,19 14,19;3,8 4,9;21,8 20,9;12,0 12,1"), TEXT("Switch every lamp, one after another"), [](AGroomer& G, ASnowGameState&) { G.ToggleLamps(); }, [](const AGroomer&, ASnowGameState& M) { return M.Gear->bLampsOn; }),
 		Slot(0, TEXT("Cannons"), TEXT("12,3 12,21;4,7 20,17;20,7 4,17;12,6 9,4;12,6 15,4;12,18 9,20;12,18 15,20"), TEXT("Switch every snow cannon"), [](AGroomer& G, ASnowGameState&) { G.ToggleCannons(); }, [](const AGroomer&, ASnowGameState& M) { return M.Gear->Cannons.ContainsByPredicate([](const FSnowCannon& C) { return C.bOn; }); }),
@@ -794,7 +840,7 @@ TSharedRef<SWidget> MakeSnowHud(ASnowGameState* Mode)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)[SNew(SBox).WidthOverride(11).HeightOverride(11)[SNew(SBorder).BorderImage(TAttribute<const FSlateBrush*>::CreateLambda([W, Jobs, I]() -> const FSlateBrush* { if (!W.IsValid()) return &BoxOff; const auto J = Jobs(*W); return J.IsValidIndex(I) && J[I].Key ? &BoxOn : &BoxOff; }))]]
 			+ SHorizontalBox::Slot().FillWidth(1)[Typed(Bind([Jobs, I](const AGroomer&, ASnowGameState& M) { const auto J = Jobs(M); return J.IsValidIndex(I) ? J[I].Value : FString(); }), 9)]]];
 
-	const TCHAR* KeyHelp = TEXT("DRIVE\nW A S D      drive\nEnter        groomer / snowmobile\nShift Enter  skis\nF on ice     skates\nF            get out and walk, get in\nB            fly around and build\nZ  T  X      speed, tiller, level\nR V  Q E     blade up/down, angle\nG  H  L      hitch, winch, lights\nC            camera\n\nBUILD WITH THE MOUSE\n1-9 / click  pick a tool\nClick        place, or open the menu\n             of something placed\nScroll       turn it, or zoom\nRight-click  done\nRight-drag   look around");
+	const TCHAR* KeyHelp = TEXT("DRIVE\nW A S D      drive\nEnter        groomer / snowmobile\nShift Enter  skis\nF on ice     skates\nF            get out and walk, get in\nB            fly around and build\nZ  T  X      speed, tiller, level\nR V  Q E     blade up/down, angle\nG  H  L      hitch, winch, lights\nC            camera\n\nBUILD WITH THE MOUSE\n0-9 / click  pick a tool\nClick        place, or open the menu\n             of something placed\nScroll       turn it, or zoom\nRight-click  done\nRight-drag   look around");
 	const TCHAR* PadHelp = TEXT("DRIVE\nTriggers     forward, reverse\nLeft stick   steer\nRight stick  look around\nY            change machine\nHold Y       get out and walk\nRB LB        blade up / down\nPad left/right  angle  (B: tilt)\nPad up/down  speed\nX  A         level blade, tiller\nA            jump, on skis\nL3 R3        lights, camera\nBack Start   map, menu\n\nBUILD WITH THE MOUSE\nPick a tool below, click to place");
 
 	return SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)

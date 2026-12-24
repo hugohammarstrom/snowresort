@@ -59,7 +59,7 @@ public:
 	FVector2D Here() const { return FVector2D(Here3()); }
 	float HereYaw() const;
 	// --- Mouse tools, also called by the HUD's buttons
-	enum class ETool : uint8 { None, Jump, Stake, Trail, Lamp, Cannon, Pile, Remove, Rink, Reshape };
+	enum class ETool : uint8 { None, Jump, Stake, Trail, Lamp, Cannon, Pile, Remove, Rink, Lift, Reshape };
 	enum class EPick : uint8 { None, Cannon, Lamp, Stake, Design, Sled, Groomer, Lift, Rink };
 	enum class EAct : uint8 { Toggle, TurnLeft, TurnRight, Hitch, Raise, Lower, Follow, Snow, Use, Remove };
 	enum class EVehicle { Groomer, Snowmobile, Skis, Foot, Skates };
@@ -90,7 +90,8 @@ public:
 	bool ClickWorld(const FVector& Origin, const FVector& Dir);
 	void CancelClick();
 	void SwitchTo(EVehicle To, bool bWalk = false);
-	void RideLift();
+	/** To the top of the given lift, or the nearest one. */
+	void RideLift(int32 Lift = INDEX_NONE);
 	/** Laces the skates on: where the player stands if that is ice, otherwise on the given rink or the nearest one. */
 	void GoSkating(int32 Rink = INDEX_NONE);
 	/** On foot, on ice. */
@@ -317,6 +318,7 @@ private:
 	float PadHeld = 0;
 	void WalkDemo(float Dt);
 	void RinkDemo(float Dt);
+	void LiftDemo(float Dt);
 	void FlyDemo(float Dt);
 	int32 JumpsSeen = 0, CrashesSeen = 0;
 	float SledTop = 0;
@@ -331,6 +333,7 @@ private:
 	void PlowDemo(float Dt);
 	void InputTest(float Dt);
 	void RinkTest(float Dt);
+	void LiftTest(float Dt);
 	double DemoReal = 0, DemoLast = 0;
 	int32 DemoFrames = 0;
 };

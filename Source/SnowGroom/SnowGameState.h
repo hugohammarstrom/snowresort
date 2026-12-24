@@ -38,6 +38,7 @@ public:
 	UPROPERTY() TObjectPtr<class ASnowPark> Park;
 	UPROPERTY() TObjectPtr<class ASnowGear> Gear;
 	UPROPERTY() TObjectPtr<class ASnowRink> Rink;
+	UPROPERTY() TObjectPtr<class ASnowLift> Lifts;
 	UPROPERTY() TObjectPtr<class ASnowSky> Sky;
 	/** The player at this machine. */
 	UPROPERTY() TObjectPtr<class AGroomer> Groomer;
@@ -72,7 +73,7 @@ public:
 	friend struct FNetTest;
 
 private:
-	enum class EThing : uint8 { Cannon, Lamp, Design, Line, Trail, Rink, Weather, Count };
+	enum class EThing : uint8 { Cannon, Lamp, Design, Line, Trail, Rink, Lift, Weather, Count };
 	UPROPERTY(Replicated) uint32 Print = 0;     // of the host's mountain
 	UPROPERTY(Replicated) int32 Protocol = 0;
 	static constexpr int32 OurProtocol = 3;     // bump when messages change

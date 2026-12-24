@@ -13,6 +13,7 @@
 #include "SnowGameMode.h"
 #include "SnowGameState.h"
 #include "SnowGear.h"
+#include "SnowLift.h"
 #include "SnowPark.h"
 #include "SnowPlayerController.h"
 #include "SnowRink.h"
@@ -242,6 +243,7 @@ void ASnowGameState::WriteThing(EThing Kind, int32 I, FArchive& Ar) const
 	case EThing::Line: WriteList(Ar, Park->Lines[I].Stakes); break;
 	case EThing::Trail: { FTrail T = Trails->Trails[I]; Ar << T.Name << T.Plan; WriteList(Ar, T.Path); WriteList(Ar, T.Clicks); break; }
 	case EThing::Rink: { FRink R = Rink->Rinks[I]; uint8 Stage = (uint8)R.Stage(); Ar << R.Pos << R.Yaw << R.Z << R.Size << Stage; break; }
+	case EThing::Lift: { FLift L = Lifts->Lifts[I]; uint8 K = (uint8)L.Kind; Ar << K << L.Bottom << L.Top << L.bOn; break; }
 	case EThing::Weather: { int32 Time = Sky->Time; bool bSnow = Sky->bSnowing, bLamps = Gear->bLampsOn; Ar << Time << bSnow << bLamps; break; }
 	default: break;
 	}
@@ -274,6 +276,7 @@ void ASnowGameState::TellThings()
 	for (int32 I = 0; I < Park->Lines.Num(); ++I) Look(EThing::Line, I, Park->Lines[I].Id);
 	for (int32 I = 0; I < Trails->Trails.Num(); ++I) if (Trails->Trails[I].bOpen) Look(EThing::Trail, I, Trails->Trails[I].Id);   // one being drawn is private
 	for (int32 I = 0; I < Rink->Rinks.Num(); ++I) Look(EThing::Rink, I, Rink->Rinks[I].Id);
+	for (int32 I = 0; I < Lifts->Lifts.Num(); ++I) Look(EThing::Lift, I, Lifts->Lifts[I].Id);
 	uint32 One = 1;
 	Look(EThing::Weather, 0, One);
 	for (auto It = Described.CreateIterator(); It; ++It)
@@ -310,6 +313,7 @@ bool ASnowGameState::Hear(ASnowPlayerController& From, ESnowNews Kind, const TAr
 		Terrain->Field.Snapshot(Ar);
 		Scenery->Serialize(Ar);
 		if (Ar.IsError()) return false;
+		while (Lifts->Lifts.Num()) Lifts->Remove(0);   // the host may have taken down the one the mountain came with
 		Terrain->Field.Share(true);
 		Terrain->MarkAllDirty();
 		Described.Reset();
@@ -411,6 +415,18 @@ bool ASnowGameState::HearThing(const TArray<uint8>& Body)
 		At = Rink->SetRink(Id, R, (FRink::EStage)Stage);
 		break;
 	}
+	case EThing::Lift:
+	{
+		FLift L;
+		uint8 Haul = 0;
+		Ar << Haul << L.Bottom << L.Top << L.bOn;
+		if (Ar.IsError() || Haul >= (uint8)ELift::Num || !Sane(L.Bottom) || !Sane(L.Top)) return false;
+		L.Kind = (ELift)Haul;
+		L.Id = Id;
+		if (const double D = FVector2D::Distance(L.Bottom, L.Top); D < FLift::Shortest - 1 || D > L.Spec().Longest + 1) return false;
+		At = Lifts->SetLift(L);
+		break;
+	}
 	case EThing::Weather:
 	{
 		int32 Time = 0;
@@ -455,6 +471,7 @@ bool ASnowGameState::HearGone(const TArray<uint8>& Body)
 	case EThing::Design: if ((I = Find(Park->Designs)) != INDEX_NONE) { Park->RemoveDesign(I); Pick = AGroomer::EPick::Design; } break;
 	case EThing::Line: if ((I = Find(Park->Lines)) != INDEX_NONE) { Park->RemoveLine(I); Pick = AGroomer::EPick::Stake; } break;
 	case EThing::Rink: if ((I = Find(Rink->Rinks)) != INDEX_NONE) { Rink->Remove(I); Pick = AGroomer::EPick::Rink; } break;
+	case EThing::Lift: if ((I = Find(Lifts->Lifts)) != INDEX_NONE) { Lifts->Remove(I); Pick = AGroomer::EPick::Lift; } break;
 	case EThing::Trail: if ((I = Find(Trails->Trails)) != INDEX_NONE) { Trails->RemoveTrail(I); if (Groomer) Groomer->TrailGone(I); } break;
 	default: break;
 	}

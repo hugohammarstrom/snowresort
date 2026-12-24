@@ -7,7 +7,7 @@ class ASnowTerrain;
 class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
 
-/** Forest, rocks, base station and chairlift. Trees can be felled by the groomer. */
+/** Forest, rocks and base station. Trees can be felled by the groomer. */
 UCLASS()
 class ASnowScenery : public AActor
 {
@@ -24,8 +24,13 @@ public:
 	/** Pushes At out of rocks, towers and buildings, and optionally tree trunks. Returns true on contact. */
 	bool Collide(FVector2D& At, float Radius, bool bTrees = false) const;
 
+	/** Whether one of the buildings at the base is that close. */
+	bool Building(const FVector2D& At, float Radius) const;
+	/** Stations and towers, which are solid too: X, Y and a radius. */
+	void SetLiftSolids(const TArray<FVector>& In) { LiftSolids = In; }
+
 	void Serialize(FArchive& Ar);
-	FVector2D LiftBottom, LiftTop;
+	FVector2D LiftBottom, LiftTop;   // of the chairlift the mountain comes with, in a lane without trees
 
 private:
 	enum { SpruceA, SpruceB, RockKind, Kinds };
@@ -39,20 +44,15 @@ private:
 	TArray<FCell> Cells;
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> Comps;   // Cells * Kinds
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> Meshes;                    // Kinds * 2 (near, far)
-	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Chairs;
 	UPROPERTY() TObjectPtr<UMaterialInterface> Toon;
 	UPROPERTY() TObjectPtr<ASnowTerrain> Terrain;
 	TArray<FFalling> Falling;
 	TArray<FObstacle> Obstacles;
-	TArray<FVector> Cable;     // cm, along the lift line
-	TArray<FTransform> ChairXf;
-	float ChairPhase = 0;
+	TArray<FVector> LiftSolids;
 
 	int32 CellIndex(const FVector2D& P) const;
 	void BuildMeshes();
-	void BuildLift();
 	void BuildBase();
 	void Hide(int32 CellIdx, int32 Kind, int32 Thing);
 	UStaticMeshComponent* Place(UStaticMesh* M, const FTransform& T);
-	FVector CableAt(float Metres, float Side) const;
 };

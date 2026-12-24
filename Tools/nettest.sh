@@ -16,7 +16,7 @@ PORT=${PORT:-7791}
 NAME=${NAME:-plain}
 OUT="$ROOT/Saved/NetTest/$NAME"
 EXTRA=("$@" "${MODE[@]}")
-rm -f "$OUT/host.txt" "$OUT/guest.txt" "$OUT/host.log" "$OUT/guest.log" "$OUT/lead.log"
+rm -f "$OUT/host.txt" "$OUT/guest.txt" "$OUT/host.log" "$OUT/guest.log" "$OUT/lead.log" "$OUT"/*.met*
 mkdir -p "$OUT"
 play() { "$EDITOR" "$ROOT/SnowGroom.uproject" "${@:2}" "${EXTRA[@]}" -NetOut="$NAME" -game -NetTest="$1" -RenderOffscreen -ResX=1280 -ResY=720 -windowed -ForceRes \
 	-unattended -nocrashreports -nosplash -nosound -abslog="$OUT/$1.log" > /dev/null 2>&1; }
