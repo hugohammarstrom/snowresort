@@ -3,7 +3,7 @@
 #include "GameFramework/Actor.h"
 #include "SnowLift.generated.h"
 
-class ASnowGameMode;
+class ASnowGameState;
 class UInstancedStaticMeshComponent;
 class UPrimitiveComponent;
 class UStaticMesh;
@@ -34,6 +34,7 @@ struct FLift
 	ELift Kind = ELift::Chair;
 	FVector2D Bottom = FVector2D::ZeroVector, Top = FVector2D::ZeroVector;
 	bool bOn = true;
+	uint32 Id = 0;                      // the same for every player
 	// Derived
 	struct FPost { float At = 0; FVector Foot = FVector::ZeroVector; float Height = 0; };
 	TArray<FPost> Posts;                // stations first and last
@@ -62,7 +63,7 @@ class ASnowLift : public AActor
 public:
 	ASnowLift();
 	virtual void Tick(float Dt) override;
-	void Init(ASnowGameMode* InMode);
+	void Init(ASnowGameState* InMode);
 	void Serialize(FArchive& Ar);
 	static const FLiftSpec& Spec(ELift K);
 
@@ -78,6 +79,8 @@ public:
 	/** Builds what is previewed, on the same terms. */
 	FString Place();
 	void Remove(int32 I);
+	/** Takes over how another player describes a lift. Returns where it is in the list. */
+	int32 SetLift(const FLift& Like);
 	/** The one with its bottom station closest. */
 	int32 Nearest(const FVector2D& P) const;
 
@@ -89,7 +92,7 @@ private:
 		TArray<FTransform> Xf;
 	};
 	enum { Station, Pole, Head, Carrier, MeshKinds };
-	UPROPERTY() TObjectPtr<ASnowGameMode> Mode;
+	UPROPERTY() TObjectPtr<ASnowGameState> Mode;
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> Meshes;   // MeshKinds for each kind of lift
 	UPROPERTY() TObjectPtr<UStaticMesh> Rope;
 	TArray<FParts> Parts;               // one per lift

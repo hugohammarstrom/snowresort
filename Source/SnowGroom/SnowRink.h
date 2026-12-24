@@ -1,10 +1,10 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "SnowField.h"
 #include "SnowRink.generated.h"
 
-class ASnowGameMode;
-class FSnowField;
+class ASnowGameState;
 class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
 
@@ -17,9 +17,15 @@ struct FRink
 	float Yaw = 0, Z = 0;
 	int32 Size = 1;               // 0..2
 	float Flood = 0;              // 0 only planned, 1 frozen, in between the water is spreading
+	uint32 Id = 0;                // the same for every player
+	bool bTheirs = false;         // another player runs the water, and tells when it has frozen
+	float Late = 0;               // seconds since that should have happened
+	enum class EStage : uint8 { Plan, Wet, Ice };
+	EStage Stage() const { return Flood <= 0 ? EStage::Plan : Flood < 1 ? EStage::Wet : EStage::Ice; }
 	// Refreshed while it stands there
 	float Level = 0, Missing = 0, Excess = 0;   // share on the plan, m3 the low parts still need, and m3 to push off the high ones
 	float Clear = 0;              // share of the ice without snow on it
+	bool bHole = false;           // somewhere the ice lies too low
 	FVector2D LowAt = FVector2D::ZeroVector;   // where it needs snow the most
 
 	float HalfLength() const { static constexpr float H[] = { 10, 15, 28 }; return H[Size]; }
@@ -47,7 +53,7 @@ class ASnowRink : public AActor
 public:
 	ASnowRink();
 	virtual void Tick(float Dt) override;
-	void Init(ASnowGameMode* InMode);
+	void Init(ASnowGameState* InMode);
 	void Serialize(FArchive& Ar);
 
 	TArray<FRink> Rinks;
@@ -58,6 +64,8 @@ public:
 	/** Lays the plan out where the preview is. Returns what is in the way, or nothing if it went well. */
 	FString Place();
 	void Remove(int32 I);
+	/** Takes over how another player describes a rink. Returns where it is in the list. */
+	int32 SetRink(uint32 Id, const FRink& Like, FRink::EStage Stage);
 	/** Lets the water on, over a level plan or over worn ice. False if it is not level enough. */
 	bool Flood(int32 I);
 	/** Ice from edge to edge at once. */
@@ -69,8 +77,10 @@ public:
 	/** A blade has cut from A to B. */
 	void Scratch(const FVector& A, const FVector& B);
 
+	friend struct FNetTest;
+
 private:
-	UPROPERTY() TObjectPtr<ASnowGameMode> Mode;
+	UPROPERTY() TObjectPtr<ASnowGameState> Mode;
 	UPROPERTY() TObjectPtr<UMaterialInterface> Toon;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Marks;   // one per rink
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> Ghost;
@@ -84,7 +94,7 @@ private:
 	void DrawPlan(UStaticMeshComponent* C, const FRink& R, FColor Color);
 	void DrawRink(UStaticMeshComponent* C, const FRink& R);
 	/** Freezes the part of a rink between two distances along it, up to where the water has come. */
-	void Spread(const FRink& R, float From, float To, float Front, bool bKeepSnow);
+	void Spread(const FRink& R, float From, float To, float Front, FSnowField::EFreeze How);
 	/** Takes the skate marks off a rink. */
 	void Smooth(const FRink& R);
 	FString Blocked(const FRink& R) const;

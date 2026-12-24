@@ -10,7 +10,7 @@ class ASkier : public ASnowmobile
 	GENERATED_BODY()
 public:
 	ASkier();
-	virtual void Init(ASnowGameMode* InMode) override;
+	virtual void Init(ASnowGameState* InMode) override;
 	virtual void Pose(float Dt, bool bRidden, bool bLight) override;
 	virtual void PlaceAt(const FVector2D& P, float InYaw) override;
 	void Hop() { bHop = true; }
@@ -24,6 +24,7 @@ public:
 	int32 HalfTurns = 0;          // of the latest jump
 
 protected:
+	virtual void NetPose(FArchive& Ar) override;
 	virtual void Control(float Dt, float Throttle, float Steer, const FGround& G, float& Fwd, float& Side) override;
 	virtual void Landed(float Impact) override;
 	virtual void Crashed() override;

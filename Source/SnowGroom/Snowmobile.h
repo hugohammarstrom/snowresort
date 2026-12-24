@@ -3,7 +3,7 @@
 #include "GameFramework/Actor.h"
 #include "Snowmobile.generated.h"
 
-class ASnowGameMode;
+class ASnowGameState;
 class FSnowGrains;
 class USpotLightComponent;
 class UStaticMeshComponent;
@@ -15,7 +15,7 @@ class ASnowmobile : public AActor
 	GENERATED_BODY()
 public:
 	ASnowmobile();
-	virtual void Init(ASnowGameMode* InMode);
+	virtual void Init(ASnowGameState* InMode);
 	virtual void Drive(float Dt, float Throttle, float Steer, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray);
 	virtual void Pose(float Dt, bool bRidden, bool bLight);
 	virtual void PlaceAt(const FVector2D& P, float InYaw);
@@ -23,6 +23,15 @@ public:
 	/** Where a rope is tied on, at the back. */
 	virtual FVector Hitch() const { return Frame().TransformPosition(FVector(-1.55, 0, 0.5)); }
 	void Serialize(FArchive& Ar);
+	/** What another player needs to see this machine. Reading aims for it, and Coast gets there smoothly. */
+	void Net(FArchive& Ar);
+	virtual void Coast(float Dt);
+	uint8 Placed = 0;             // counts the times it was put somewhere, rather than driven there
+	uint16 Kicked = 0;            // counts grains thrown by the track, so others can throw as many
+	void Kick(float Throttle, FSnowGrains& Grains);
+	/** What loose snow bumps into. */
+	struct FGrainMachine Shape() const;
+	UPROPERTY() TObjectPtr<class AGroomer> Rig;   // whose it is
 
 	FVector2D Pos = FVector2D::ZeroVector;
 	FVector2D Vel = FVector2D::ZeroVector;
@@ -43,9 +52,13 @@ protected:
 	virtual void Crashed() { ++Crashes; }
 	/** Leaves its marks in the snow. */
 	virtual void Mark(float Dt, float Throttle, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray);
+	virtual void NetPose(FArchive& Ar);
+	FVector2D AimPos = FVector2D::ZeroVector;
+	float AimZ = 0, AimYaw = 0;
+	FVector AimUp = FVector::UpVector;
 	bool bLaunch = false;         // push off the ground this step
 
-	UPROPERTY() TObjectPtr<ASnowGameMode> Mode;
+	UPROPERTY() TObjectPtr<ASnowGameState> Mode;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> Body;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> Rider;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Skis;

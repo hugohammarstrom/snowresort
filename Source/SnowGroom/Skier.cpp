@@ -3,7 +3,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGrains.h"
 #include "SnowTerrain.h"
 
@@ -16,7 +16,7 @@ ASkier::ASkier()
 	Arms->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
-void ASkier::Init(ASnowGameMode* InMode)
+void ASkier::Init(ASnowGameState* InMode)
 {
 	Mode = InMode;
 	UMaterialInterface* Toon = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Toon.M_Toon"));
@@ -259,4 +259,10 @@ void ASkier::Pose(float Dt, bool bRidden, bool bLight)
 		Skis[I]->SetRelativeLocationAndRotation(Flat.RotateVector(FVector(Lead, S * (14 + 6 * FMath::Abs(Edge)), 1.5f + 4 * FMath::Abs(FMath::Sin(Edge)))), Hips);
 	}
 	Lamp->SetVisibility(bLight);
+}
+
+void ASkier::NetPose(FArchive& Ar)
+{
+	Super::NetPose(Ar);
+	Ar << Stroke << Swing << bPoling << Down << Tuck << Skid << SkidSide << Edge;
 }

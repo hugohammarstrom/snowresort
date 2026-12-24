@@ -5,6 +5,7 @@
 #include "Components/SpotLightComponent.h"
 #include "EngineSynth.h"
 #include "Engine/GameViewportClient.h"
+#include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
 #include "Horse.h"
@@ -21,7 +22,7 @@
 #include "Skater.h"
 #include "Skier.h"
 #include "Walker.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowHud.h"
 #include "SnowPark.h"
@@ -45,6 +46,9 @@ namespace
 AGroomer::AGroomer()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	bAlwaysRelevant = true;          // on the map wherever they are
+	SetReplicatingMovement(false);   // see GroomerNet.cpp
 	RootComponent = CreateDefaultSubobject<USceneComponent>("Root");
 	Camera = CreateDefaultSubobject<UCameraComponent>("Camera");
 	Camera->SetupAttachment(RootComponent);
@@ -268,14 +272,31 @@ void AGroomer::BuildMeshes()
 	Rope->SetStaticMesh(Tr.Build(this, Toon));
 }
 
-void AGroomer::Init(ASnowGameMode* InMode)
+void AGroomer::Init(ASnowGameState* InMode, bool bInLocal)
 {
 	Mode = InMode;
+	bLocal = bInLocal;
+	auto Machine = [this]<typename M>(TObjectPtr<M>& Out)
+	{
+		Out = GetWorld()->SpawnActor<M>();
+		Out->Rig = this;
+		Out->Init(Mode);
+	};
+	Machine(MySled);
+	Machine(MySkis);
+	Machine(MyHorse);
+	Machine(MyFeet);
+	Machine(MySkates);
 	ViewParams = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/Materials/MPC_View.MPC_View"));
 	BuildMeshes();
-	Pos = Snow::BaseStation + FVector2D(4, 0);
+	Pos = Home();
 	Z = Mode->Terrain->Field.SurfaceAt(Pos.X, Pos.Y);
 	Synth->Start();
+	if (!bLocal)
+	{
+		Pose(0);
+		return;
+	}
 	float Cut = 0;
 	GConfig->GetFloat(TEXT("Audio"), TEXT("PlatformHeadroomDB"), Cut, GEngineIni);
 	UE_LOG(LogTemp, Display, TEXT("Sound: platform volume cut %.1f dB"), Cut);
@@ -339,9 +360,10 @@ void AGroomer::ToggleWinch()
 
 void AGroomer::Reset()
 {
-	Pos = Snow::BaseStation + FVector2D(4, 0);
+	Pos = Home();
 	Yaw = CamFollow = TillerYaw = 90;
 	Speed = SlideRight = VelZ = 0;
+	++Placed;
 	bWinch = false;
 	Z = Mode->Terrain->Field.SurfaceAt(Pos.X, Pos.Y);
 	SettleGrains();
@@ -423,12 +445,12 @@ void AGroomer::ReadInput(float Dt)
 		SledThrottle = Throttle;
 		SledSteer = Steer;
 		Throttle = Steer = 0;
-		if (bSkiing && Hit(EKeys::SpaceBar, EKeys::Gamepad_FaceButton_Bottom)) Mode->Skier->Hop();
-		if (bSkating && Hit(EKeys::SpaceBar, EKeys::Gamepad_FaceButton_Bottom)) Mode->Skater->Jump();
+		if (bSkiing && Hit(EKeys::SpaceBar, EKeys::Gamepad_FaceButton_Bottom)) MySkis->Hop();
+		if (bSkating && Hit(EKeys::SpaceBar, EKeys::Gamepad_FaceButton_Bottom)) MySkates->Jump();
 		if (!bWalking && !bSkating && Hit(EKeys::G, EKeys::Gamepad_FaceButton_Left)) ToggleRope();
 		if (bWalking)
 		{
-			AWalker& Me = *Mode->Walker;
+			AWalker& Me = *MyFeet;
 			Me.bRun = bShift || Down(EKeys::Gamepad_FaceButton_Left);
 			if (Hit(EKeys::SpaceBar, EKeys::Gamepad_FaceButton_Bottom)) Me.Hop();
 		}
@@ -469,14 +491,14 @@ void AGroomer::ToggleHitch()
 	Say(Gear.Towed != INDEX_NONE ? TEXT("Snow cannon hitched") : Gear.NearestCannon(Pos, 13) != INDEX_NONE ? TEXT("Snow cannon set down") : TEXT("No snow cannon close enough to hitch"));
 }
 
-ASnowmobile& AGroomer::Ride() const { return bWalking ? static_cast<ASnowmobile&>(*Mode->Walker) : bSkating ? static_cast<ASnowmobile&>(*Mode->Skater) : bSkiing ? static_cast<ASnowmobile&>(*Mode->Skier) : *Mode->Sled; }
+ASnowmobile& AGroomer::Ride() const { return bWalking ? static_cast<ASnowmobile&>(*MyFeet) : bSkating ? static_cast<ASnowmobile&>(*MySkates) : bSkiing ? static_cast<ASnowmobile&>(*MySkis) : *MySled; }
 FVector AGroomer::Here3() const { return bRiding ? FVector(Ride().Pos, Ride().Z) : FVector(Pos, Z); }
 float AGroomer::HereYaw() const { return bRiding ? Ride().Yaw : Yaw; }
 
 void AGroomer::SwitchTo(EVehicle To, bool bWalk)
 {
 	const EVehicle Old = Vehicle();
-	if (To == Old) return;
+	if (To == Old || Asked.IsValid()) return;
 	const FVector2D From = Here();
 	const float Facing = HereYaw();
 	const FVector2D N(FMath::Cos(FMath::DegreesToRadians(Facing)), FMath::Sin(FMath::DegreesToRadians(Facing)));
@@ -493,15 +515,15 @@ void AGroomer::SwitchTo(EVehicle To, bool bWalk)
 	Speed = YawRate = SlideRight = Throttle = Steer = 0;
 	bAutoSteer = bWinch = false;
 	SetTool(ETool::None);
-	Mode->Sled->Vel = FVector2D::ZeroVector;
-	if (To == EVehicle::Snowmobile && (!Mode->Sled->bOut || (!bWalk && FVector2D::Distance(Mode->Sled->Pos, From) > 14))) Fetch(*Mode->Sled, bRiding ? 2 : 4.2);
-	if (To == EVehicle::Skis) Fetch(*Mode->Skier, bRiding ? 1.6 : 3.6);
-	if (To == EVehicle::Skates) Mode->Skater->PlaceAt(From, Facing);
+	MySled->Vel = FVector2D::ZeroVector;
+	if (To == EVehicle::Snowmobile && (!MySled->bOut || (!bWalk && FVector2D::Distance(MySled->Pos, From) > 14))) Fetch(*MySled, bRiding ? 2 : 4.2);
+	if (To == EVehicle::Skis) Fetch(*MySkis, bRiding ? 1.6 : 3.6);
+	if (To == EVehicle::Skates) MySkates->PlaceAt(From, Facing);
 	if (To == EVehicle::Foot)
 	{
 		// Down on the left, beside the door.
 		const double Side = Old == EVehicle::Groomer ? -3.3 : Old == EVehicle::Snowmobile ? -0.9 : 0;
-		Mode->Walker->PlaceAt(From + FVector2D(-N.Y, N.X) * Side + N * (Old == EVehicle::Groomer ? 0.9 : 0), Facing);
+		MyFeet->PlaceAt(From + FVector2D(-N.Y, N.X) * Side + N * (Old == EVehicle::Groomer ? 0.9 : 0), Facing);
 		LeftRunning = Old;
 	}
 	bRiding = To != EVehicle::Groomer;
@@ -531,7 +553,7 @@ void AGroomer::SetFly(bool bOn, bool bForTool)
 	if (bOn == bFly) return;
 	bFly = bOn;
 	bFlyForTool = bForTool;
-	if (bOn && bSkating) Mode->Skater->Vel = FVector2D::ZeroVector;   // nobody glides off meanwhile
+	if (bOn && bSkating) MySkates->Vel = FVector2D::ZeroVector;   // nobody glides off meanwhile
 	if (!bOn)
 	{
 		CamFollow = BeforeFly.X;
@@ -571,22 +593,46 @@ void AGroomer::Fly(float Dt, const FVector2D& Move, float Rise, bool bFast)
 	FlyPos.Z = FMath::Max(FlyGround + FlyHeight, Ground + 2);
 }
 
-AGroomer::EVehicle AGroomer::Within() const
+AGroomer::EVehicle AGroomer::Within(AGroomer** Whose, bool bEvenTaken) const
 {
 	if (!bWalking) return EVehicle::Foot;
-	const FVector2D Me = Mode->Walker->Pos;
-	if (Mode->Sled->bOut && FVector2D::Distance(Me, Mode->Sled->Pos) < 2.4) return EVehicle::Snowmobile;
-	const FVector2D N(FMath::Cos(FMath::DegreesToRadians(Yaw)), FMath::Sin(FMath::DegreesToRadians(Yaw))), D = Me - Pos;
-	return FMath::Abs(D | N) < 5.5 && FMath::Abs(D | FVector2D(-N.Y, N.X)) < 4 ? EVehicle::Groomer : EVehicle::Foot;
+	const FVector2D Me = MyFeet->Pos;
+	EVehicle Best = EVehicle::Foot;
+	double Near = 1e9;
+	auto Try = [&](const AGroomer& O)
+	{
+		// A sled beside a groomer is the one that was walked up to.
+		const double S = FVector2D::Distance(Me, O.MySled->Pos), C = 10 + FVector2D::Distance(Me, O.Pos);
+		const FVector2D N(FMath::Cos(FMath::DegreesToRadians(O.Yaw)), FMath::Sin(FMath::DegreesToRadians(O.Yaw))), D = Me - O.Pos;
+		const bool bCat = FMath::Abs(D | N) < 5.5 && FMath::Abs(D | FVector2D(-N.Y, N.X)) < 4;
+		for (const EVehicle V : { EVehicle::Snowmobile, EVehicle::Groomer })
+		{
+			const bool bSled = V == EVehicle::Snowmobile;
+			if ((&O != this && !bEvenTaken && O.InUse(V)) || !(bSled ? O.MySled->bOut && S < 2.4 : bCat) || (bSled ? S : C) >= Near) continue;
+			Near = bSled ? S : C;
+			Best = V;
+			if (Whose) *Whose = const_cast<AGroomer*>(&O);
+		}
+	};
+	Try(*this);
+	if (Mode->Networked())
+		for (TActorIterator<AGroomer> It(GetWorld()); It; ++It) if (*It != this && It->Mode && It->bPosed) Try(**It);
+	return Best;
 }
 
 void AGroomer::GetInOrOut()
 {
 	if (bWalking)
 	{
-		const EVehicle To = Within();
+		AGroomer* Whose = nullptr;
+		const EVehicle To = Within(&Whose);
 		if (To == EVehicle::Foot && CanLaceUp()) GoSkating();
-		else if (To == EVehicle::Foot) Say(TEXT("No machine within reach - walk up to one"));
+		else if (To == EVehicle::Foot)
+		{
+			Within(&Whose, true);
+			Say(Whose ? Whose->PlayerName() + TEXT(" is driving that one") : FString(TEXT("No machine within reach - walk up to one")));
+		}
+		else if (Whose != this) Borrow(*Whose, To);
 		else SwitchTo(To, true);
 		return;
 	}
@@ -594,7 +640,7 @@ void AGroomer::GetInOrOut()
 	else SwitchTo(EVehicle::Foot);
 }
 
-bool AGroomer::CanLaceUp() const { return bWalking && Mode->Terrain->Field.IceAt(Mode->Walker->Pos.X, Mode->Walker->Pos.Y) > 0.5f; }
+bool AGroomer::CanLaceUp() const { return bWalking && Mode->Terrain->Field.IceAt(MyFeet->Pos.X, MyFeet->Pos.Y) > 0.5f; }
 
 void AGroomer::GoSkating(int32 I)
 {
@@ -610,10 +656,10 @@ void AGroomer::GoSkating(int32 I)
 		}
 	}
 	SwitchTo(EVehicle::Skates);
-	if (bHere) return;
+	if (bHere || !bSkating) return;
 	// In at the end, with the whole sheet ahead.
 	const FRink& R = Mode->Rink->Rinks[I];
-	Mode->Skater->PlaceAt(R.ToWorld(-R.HalfLength() + 2.5f, 0), R.Yaw);
+	MySkates->PlaceAt(R.ToWorld(-R.HalfLength() + 2.5f, 0), R.Yaw);
 	CamFollow = HereYaw();
 	CamSmooth = Here3() * 100;
 }
@@ -771,6 +817,102 @@ void AGroomer::Drive(float Dt)
 	}
 }
 
+FVector AGroomer::Velocity() const
+{
+	const FTransform X = Frame();
+	return X.GetUnitAxis(EAxis::X) * Speed + X.GetUnitAxis(EAxis::Y) * SlideRight;
+}
+
+/** Snow squeezed out from under the leading end of a track is flung aside as a grain. */
+void AGroomer::FlingTrack(int32 S)
+{
+	const FVector2D H2 = FVector2D(Frame().GetUnitAxis(EAxis::X)).GetSafeNormal(), R2(-H2.Y, H2.X);
+	const double Side = FMath::FRand() < 0.6f ? (S ? 1 : -1) : (S ? -1 : 1);
+	const FVector2D P = Pos + R2 * (S ? TrackY : -TrackY) + R2 * Side * (TrackHalfW + FMath::FRandRange(0.06, 0.2)) + H2 * FMath::Sign(Speed) * FMath::FRandRange(0.8, 2.1);
+	Grains.Emit(FVector(P, Mode->Terrain->Field.SurfaceAt(P.X, P.Y) + 0.1), Velocity() * 0.35 + FVector(R2 * Side * FMath::FRandRange(0.4, 1.3), FMath::FRandRange(0.6, 1.8)));
+}
+
+/** Chopped snow is flung up and forward off the drum, then falls back in front of the finisher. */
+void AGroomer::FlingDrum(const FVector2D& At)
+{
+	const FVector Along = FRotator(0, TillerYaw, 0).Vector(), Across(-Along.Y, Along.X, 0);
+	Grains.Emit(FVector(At, Mode->Terrain->Field.SurfaceAt(At.X, At.Y) + FMath::FRandRange(0.1, 0.35)),
+		Velocity() + Along * FMath::FRandRange(-0.2, 1.3) + Across * FMath::FRandRange(-0.5, 0.5) + FVector(0, 0, FMath::FRandRange(0.8, 2.3)));
+}
+
+FGrainMachine AGroomer::Shape() const
+{
+	FGrainMachine M;
+	M.Frame = Frame();
+	M.Velocity = Velocity();
+	M.BladeX = BladeX;
+	M.BladeHalfW = BladeHalfW;
+	M.BladeLift = BladeLift;
+	M.BladeTilt = BladeTilt;
+	M.BladeAngle = FMath::DegreesToRadians(BladeAngle);
+	M.TrackY = TrackY;
+	M.TrackHalfW = TrackHalfW;
+	M.TrackHalfL = TrackHalfL;
+	M.Tiller = TillerAt();
+	M.bTilling = Tilling();
+	M.bBuilding = bGuided;
+	return M;
+}
+
+/** Another player's loose snow, as grains: as many as they have, where they have them, tumbling by themselves in between. */
+void AGroomer::FollowSnow(float Dt)
+{
+	const double T0 = FPlatformTime::Seconds();
+	const AGroomer* Me = Mode->Groomer;
+	const FTransform X = bRiding ? Ride().Frame() : Frame();
+	const bool bFar = !Me || FVector2D::Distance(FVector2D(Me->Ear()), Here()) > 140;
+	const uint16 Kicked = MySled->Kicked;
+	Grains.bShadow = true;
+	if (bFar || SnowFor != Vehicle() || FVector::Distance(SnowFrom.GetLocation(), X.GetLocation()) > 5)
+	{
+		// Out of sight, or somewhere else altogether.
+		Grains.Clear();
+		SnowFor = Vehicle();
+		SnowFrom = X;
+		SeenFlung = Flung; SeenChurned = Churned; SeenKicked = Kicked;
+		if (bFar || Dt <= 0) return;
+	}
+	auto Since = [](uint16 Now, uint16& Seen) { const int32 N = uint16(Now - Seen); Seen = Now; return FMath::Min(N, 80); };
+	for (int32 N = Since(Kicked, SeenKicked); N > 0; --N) MySled->Kick(0.7f, Grains);
+	MySled->Kicked = Kicked;
+	const int32 ByTracks = Since(Flung, SeenFlung), ByDrum = Since(Churned, SeenChurned);
+	if (!bRiding)
+	{
+		for (int32 N = 0; N < ByTracks; ++N) FlingTrack(FMath::RandRange(0, 1));
+		const FVector2D T2 = FVector2D(FRotator(0, TillerYaw, 0).Vector()), Across(-T2.Y, T2.X);
+		for (int32 N = 0; N < ByDrum; ++N) FlingDrum(TillerAt() + T2 * DrumX * Up.Z + Across * FMath::FRandRange(-TillerHalfW, TillerHalfW));
+		// The cut: whatever each part of the blade is short of boils up along the edge.
+		const double Turn = FMath::DegreesToRadians(BladeAngle);
+		for (int32 B = 0; B < FSnowGrains::Bins; ++B)
+		{
+			const int32 Short = Grains.Want[B] - Grains.Ahead[B];
+			if (Short <= 0 || BladeLift >= 0.8f) continue;
+			const bool bHeap = Short > 25;   // just come into view, so not a cut but the whole pile at once
+			for (int32 N = FMath::Min(bHeap ? 12 : 5, FMath::CeilToInt32(Short * FMath::Min(1.f, Dt * 15))); N > 0; --N)
+			{
+				const double L = ((B + FMath::FRand()) / FSnowGrains::Bins * 2 - 1) * BladeHalfW, F = 0.22 + FMath::Max(0.0, FMath::Abs(L) - 0.93) * 0.25 + FMath::FRandRange(0.0, bHeap ? 1.2 : 0.1);
+				FVector P = X.TransformPosition(FVector(BladeX + F * FMath::Cos(Turn) - L * FMath::Sin(Turn), F * FMath::Sin(Turn) + L * FMath::Cos(Turn), BladeLift + L * BladeTilt));
+				P.Z = FMath::Max(P.Z, (double)Mode->Terrain->Field.SurfaceAt(P.X, P.Y)) + 0.1 + FMath::FRandRange(0.0, bHeap ? 0.8 : 0.15);
+				Grains.Emit(P, Velocity() + FVector(0, 0, FMath::FRandRange(0.0, 0.6)));
+			}
+		}
+	}
+	FGrainMachine M = bRiding ? Ride().Shape() : Shape();
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt(Dt / 0.02f), 1, 4);
+	for (int32 I = 1; I <= Steps; ++I)
+	{
+		M.Frame.Blend(SnowFrom, X, float(I) / Steps);
+		Grains.Step(Mode->Terrain->Field, M, Dt / Steps);
+	}
+	SnowFrom = X;
+	SnowMs = FMath::Lerp(SnowMs, float(FPlatformTime::Seconds() - T0) * 1000, 0.05f);
+}
+
 void AGroomer::Work(float Dt)
 {
 	FSnowField& F = Mode->Terrain->Field;
@@ -782,10 +924,10 @@ void AGroomer::Work(float Dt)
 	const FVector Edge = X.TransformPosition(FVector(BladeX, 0, BladeLift));
 	const float AC = FMath::Cos(FMath::DegreesToRadians(BladeAngle)), AS = FMath::Sin(FMath::DegreesToRadians(BladeAngle));
 	const FVector2D BF = H2 * AC + R2 * AS, BR = R2 * AC - H2 * AS;   // the blade's own forward and right
-	const FVector Velocity = Fwd * Speed + Right * SlideRight;
 	FSnowTool T;
 	T.Fwd = H2;
 	float CutNow = 0;
+	const FVector Moving = Velocity();
 	if (Speed > 0.05f && BladeLift < 0.8f)
 	{
 		T.Fwd = BF;
@@ -800,7 +942,7 @@ void AGroomer::Work(float Dt)
 			// Cut snow boils up from the edge, just ahead of the moldboard.
 			CutNow += V;
 			const FVector2D P = FVector2D(Edge) + BR * L + BF * (0.22 + FMath::Max(0.f, FMath::Abs(L) - 0.93f) * 0.25f);
-			Grains.Cut(L, BladeHalfW, V, FVector(P, T.Z + T.SlopeRight * L + 0.1), Velocity);
+			Grains.Cut(L, BladeHalfW, V, FVector(P, T.Z + T.SlopeRight * L + 0.1), Moving);
 		},
 		[&](const FVector2D& At)
 		{
@@ -818,16 +960,10 @@ void AGroomer::Work(float Dt)
 		{
 			T.Center = Pos + R2 * (S ? TrackY : -TrackY);
 			F.PressTrack(T, Odo[S], (FMath::Abs(Speed + (S ? -1 : 1) * YawRate * TrackY) + FMath::Abs(YawRate) * TrackHalfL * 0.5f) * Dt, &Thrown[S]);
-			// Snow squeezed out from under the leading end of the track is flung aside as grains.
-			for (; Thrown[S] >= FSnowGrains::Volume; Thrown[S] -= FSnowGrains::Volume)
-			{
-				const double Side = FMath::FRand() < 0.6f ? (S ? 1 : -1) : (S ? -1 : 1);
-				const FVector2D P = T.Center + R2 * Side * (TrackHalfW + FMath::FRandRange(0.06, 0.2)) + H2 * FMath::Sign(Speed) * FMath::FRandRange(0.8, 2.1);
-				Grains.Emit(FVector(P, F.SurfaceAt(P.X, P.Y) + 0.1), Velocity * 0.35 + FVector(R2 * Side * FMath::FRandRange(0.4, 1.3), FMath::FRandRange(0.6, 1.8)));
-			}
+			for (; Thrown[S] >= FSnowGrains::Volume; Thrown[S] -= FSnowGrains::Volume, ++Flung) FlingTrack(S);
 		}
 
-	const bool bTilling = bTiller && Speed > 0.1f && TillerDrop > 0.9f;
+	const bool bTilling = Tilling();
 	if (bTilling)
 	{
 		T.Center = TillerAt();
@@ -842,35 +978,17 @@ void AGroomer::Work(float Dt)
 		T.HalfLength = 0.45f;
 		F.Till(T);
 
-		// Chopped snow is flung up and forward off the drum, then falls back in front of the finisher.
-		const FVector Along(T.Fwd, 0), Across(-T.Fwd.Y, T.Fwd.X, 0);
 		FSnowTool D = T;
 		D.Center += T.Fwd * DrumX * Up.Z;
 		D.HalfLength = 0.22f;
 		F.Mill(D, [&](const FVector2D& At, float V)
 		{
 			MillVol += V;
-			for (Milled += V; Milled >= FSnowGrains::Volume; Milled -= FSnowGrains::Volume)
-				Grains.Emit(FVector(At, F.SurfaceAt(At.X, At.Y) + FMath::FRandRange(0.1, 0.35)),
-					Velocity + Along * FMath::FRandRange(-0.2, 1.3) + Across * FMath::FRandRange(-0.5, 0.5) + FVector(0, 0, FMath::FRandRange(0.8, 2.3)));
+			for (Milled += V; Milled >= FSnowGrains::Volume; Milled -= FSnowGrains::Volume, ++Churned) FlingDrum(At);
 		});
 	}
 
-	FGrainMachine Machine;
-	Machine.Frame = X;
-	Machine.Velocity = Velocity;
-	Machine.BladeX = BladeX;
-	Machine.BladeHalfW = BladeHalfW;
-	Machine.BladeLift = BladeLift;
-	Machine.BladeTilt = BladeTilt;
-	Machine.BladeAngle = FMath::DegreesToRadians(BladeAngle);
-	Machine.TrackY = TrackY;
-	Machine.TrackHalfW = TrackHalfW;
-	Machine.TrackHalfL = TrackHalfL;
-	Machine.Tiller = TillerAt();
-	Machine.bTilling = bTilling;
-	Machine.bBuilding = bGuided;
-	Grains.Step(F, Machine, Dt);
+	Grains.Step(F, Shape(), Dt);
 	Load = FMath::FInterpTo(Load, Grains.BladeLoad(), Dt, 6);
 
 	// Snow dust: from the blade when it is moving snow, from the tiller when it is spinning.
@@ -906,11 +1024,11 @@ void AGroomer::Listen(float Dt)
 	else if (bWalking)
 	{
 		// The machine stands ticking over where it was left, fainter with every step away from it.
-		const AWalker& Me = *Mode->Walker;
+		const AWalker& Me = *MyFeet;
 		const bool bCat = LeftRunning == EVehicle::Groomer, bSled = LeftRunning == EVehicle::Snowmobile;
 		H.Machine = bCat ? 0 : bSled ? 1 : 2;
 		H.Rpm = H.Load = H.Speed = H.TrackL = H.TrackR = H.Drive = 0;
-		const float Off = bCat || bSled ? FVector2D::Distance(Me.Pos, bCat ? Pos : Mode->Sled->Pos) : 1000;
+		const float Off = bCat || bSled ? FVector2D::Distance(Me.Pos, bCat ? Pos : MySled->Pos) : 1000;
 		H.Near = FMath::Square(FMath::Clamp(1 - Off / 90, 0.f, 1.f)) * 0.75f / (1 + Off / 9);
 		H.Steps = Me.Steps;
 		H.StepHard = Me.Firmness;
@@ -931,17 +1049,17 @@ void AGroomer::Listen(float Dt)
 		if (bSkating)
 		{
 			H.Wind = FMath::Square(R.Speed() / 30) * 0.7f;
-			H.Skis = Mode->Skater->Scrape();
+			H.Skis = MySkates->Scrape();
 		}
 		if (bSkiing)
 		{
 			if (bPartner)
 			{
-				H.Steps = Mode->Horse->Steps;
-				H.StepHard = Mode->Horse->Firmness;
+				H.Steps = MyHorse->Steps;
+				H.StepHard = MyHorse->Firmness;
 			}
 			H.Wind = FMath::Square(R.Speed() / 30) * 0.7f;
-			H.Skis = R.bAir ? 0 : FMath::Min(1.2f, 0.7f * Mode->Skier->PolePush() + R.Speed() * (0.03f + 0.05f * FMath::Abs(SledSteer) + (SledThrottle < 0 ? 0.08f : 0.f)));
+			H.Skis = R.bAir ? 0 : FMath::Min(1.2f, 0.7f * MySkis->PolePush() + R.Speed() * (0.03f + 0.05f * FMath::Abs(SledSteer) + (SledThrottle < 0 ? 0.08f : 0.f)));
 		}
 	}
 	else
@@ -1073,15 +1191,15 @@ void AGroomer::Pose(float Dt)
 	Puffs->BatchUpdateInstancesTransforms(0, PuffXf, true, true, true);
 
 	for (USpotLightComponent* L : Lamps) L->SetVisibility(bLights);
-	Mode->Sled->Pose(Dt, Vehicle() == EVehicle::Snowmobile, bLights);
-	Mode->Horse->Pose(Dt, bSkiing && bPartner, bLights);
-	Mode->Walker->bHidden = CamMode == 1 && !bFly;
-	Mode->Walker->Pose(Dt, bWalking, bLights);
-	Mode->Skater->bHidden = Mode->Walker->bHidden;
-	Mode->Skater->Pose(Dt, bSkating, bLights);
-	Mode->Skier->bTowed = bRope;
-	Mode->Skier->TowAt = Puller().Hitch();
-	Mode->Skier->Pose(Dt, (bRiding && bSkiing) || bPartner, bLights);
+	MySled->Pose(Dt, Vehicle() == EVehicle::Snowmobile, bLights);
+	MyHorse->Pose(Dt, bSkiing && bPartner, bLights);
+	MyFeet->bHidden = CamMode == 1 && !bFly;
+	MyFeet->Pose(Dt, bWalking, bLights);
+	MySkates->bHidden = MyFeet->bHidden;
+	MySkates->Pose(Dt, bSkating, bLights);
+	MySkis->bTowed = bRope || Tied.IsValid();
+	MySkis->TowAt = (Tied.IsValid() ? *Tied->MySled : Puller()).Hitch();
+	MySkis->Pose(Dt, (bRiding && bSkiing) || bPartner, bLights);
 	DrawRope();
 	Cable->SetVisibility(bWinch);
 	if (bWinch)
@@ -1177,7 +1295,7 @@ void AGroomer::MoveCamera(float Dt)
 	}
 	// On foot the view leads and the body follows; walking sideways swings it gently round.
 	if (bWalking) CamFollow += SledSteer * 60 * Dt;
-	else CamFollow += FMath::FindDeltaAngleDegrees(CamFollow, (bSkating && (Ride().bAir || Mode->Skater->Fallen())) || (bRiding && bSkiing && (Ride().bAir || Mode->Skier->Fallen())) ? CamFollow : HereYaw()) * (1 - FMath::Exp(-Dt * (bRiding ? 4.f : 2.2f)));
+	else CamFollow += FMath::FindDeltaAngleDegrees(CamFollow, (bSkating && (Ride().bAir || MySkates->Fallen())) || (bRiding && bSkiing && (Ride().bAir || MySkis->Fallen())) ? CamFollow : HereYaw()) * (1 - FMath::Exp(-Dt * (bRiding ? 4.f : 2.2f)));
 	CamSmooth = FMath::VInterpTo(CamSmooth, X.GetLocation() * 100, Dt, bRiding ? 22 : 12);
 	const bool bTop = CamMode == 2;
 	const FRotator R(bTop ? -72 : CamPitch, CamFollow + CamYaw, 0);
@@ -1211,8 +1329,22 @@ void AGroomer::MoveCamera(float Dt)
 void AGroomer::Tick(float Dt)
 {
 	Super::Tick(Dt);
-	if (!Mode) return;
+	if (!Mode)
+	{
+		// The player at this machine is set up along with the mountain; the others as soon as there is one to stand on.
+		ASnowGameState* State = GetWorld()->GetGameState<ASnowGameState>();
+		if (State && State->Groomer && State->Groomer != this) Init(State, false);
+		return;
+	}
 	Dt = FMath::Min(Dt, 0.1f);
+	if (!bLocal)
+	{
+		Follow(Dt);
+		if (bPosed) FollowSnow(Dt);
+		Overhear(Dt);
+		Pose(Dt);
+		return;
+	}
 	ToastAge += Dt;
 	if (static const bool bFlow = FParse::Param(FCommandLine::Get(), TEXT("FlowTest")); bFlow && (DemoTime += Dt) > 1.5f)
 	{
@@ -1241,26 +1373,28 @@ void AGroomer::Tick(float Dt)
 		if (bRiding)
 		{
 			ASnowmobile& Sled = Ride();
-			Mode->Walker->LookYaw = CamFollow + CamYaw;
+			MyFeet->LookYaw = CamFollow + CamYaw;
 			const int32 Steps = FMath::Clamp(FMath::CeilToInt(FMath::Max(Sled.Speed() * Dt / 0.25f, Dt / 0.012f)), 1, 10);
 			if (bPartner) DriveTow(Dt);
+			else if (bSkiing && Tied.IsValid()) HangOn(Dt);
 			else for (int32 I = 0; I < Steps; ++I) Sled.Drive(Dt / Steps, SledThrottle, SledSteer, Grains, [this](const FVector& At, const FVector& V, float Size) { Spray(At, V, Size); });
+			if (Vehicle() == EVehicle::Snowmobile) FeelPull(Dt);
 			if (!bWalking) KeepOff(Sled);
 			if (Sled.Jumps != JumpsSeen)
 			{
 				JumpsSeen = Sled.Jumps;
 				Say(FString::Printf(TEXT("Jump! %.0f m, %.1f s in the air%s"), Sled.JumpLength, Sled.JumpTime, Sled.JumpLength >= Sled.BestJump ? TEXT(" - best yet") : TEXT("")));
-				if (bSkiing && Mode->Skier->HalfTurns > 0) Say(FString::Printf(TEXT("%d! %.0f m, %.1f s"), Mode->Skier->HalfTurns * 180, Sled.JumpLength, Sled.JumpTime));
-				if (bSkating && Mode->Skater->HalfTurns > 0) Say(FString::Printf(TEXT("%d on the ice!"), Mode->Skater->HalfTurns * 180));
+				if (bSkiing && MySkis->HalfTurns > 0) Say(FString::Printf(TEXT("%d! %.0f m, %.1f s"), MySkis->HalfTurns * 180, Sled.JumpLength, Sled.JumpTime));
+				if (bSkating && MySkates->HalfTurns > 0) Say(FString::Printf(TEXT("%d on the ice!"), MySkates->HalfTurns * 180));
 			}
 			if (Sled.Crashes != CrashesSeen)
 			{
 				CrashesSeen = Sled.Crashes;
-				if (!bPartner) Say(TEXT("Ouch!"));   // otherwise the rope has had its say
+				if (!bPartner && !Tied.IsValid()) Say(TEXT("Ouch!"));   // otherwise the rope has had its say
 			}
 			SledTop = FMath::Max(SledTop, Sled.Speed());
 		}
-		else if (ASnowmobile& Sled = *Mode->Sled; Sled.bOut && Sled.bAir == false)
+		else if (ASnowmobile& Sled = *MySled; Sled.bOut && Sled.bAir == false)
 		{
 			// The groomer shoves a parked sled out of its way.
 			if (const double D = FVector2D::Distance(Sled.Pos, Pos); D < 3.2 && D > 0.01) Sled.Pos = Pos + (Sled.Pos - Pos) / D * 3.2;
@@ -1293,7 +1427,9 @@ void AGroomer::Tick(float Dt)
 		Mode->Terrain->Field.Relax(Pos, 7);
 		Mode->Trails->Extend(bDrawingTrail ? Mode->Trails->Trails.Last().Path.Last() : Here());
 	}
-	Mode->Gear->bPaused = Mode->Rink->bPaused = Mode->Lifts->bPaused = bPaused;
+	KeepClear();
+	SendPose(Dt);
+	Mode->Gear->bPaused = Mode->Rink->bPaused = Mode->Lifts->bPaused = bPaused && !Mode->Networked();
 	float Blow = 0;
 	for (const FSnowCannon& C : Mode->Gear->Cannons) if (C.bOn) Blow = FMath::Max(Blow, 1 / (1 + FMath::Square((float)FVector2D::Distance(C.Pos, Here()) / 22)));
 	Heard.Blow = Blow;
@@ -1633,7 +1769,7 @@ void AGroomer::InputTest(float Dt)
 		{
 			JumpPass = 102;
 			const FSnowField& Fd = Mode->Terrain->Field;
-			const FVector2D Bk = Mode->Sled->Pos - FVector2D(FMath::Cos(FMath::DegreesToRadians(Mode->Sled->Yaw)), FMath::Sin(FMath::DegreesToRadians(Mode->Sled->Yaw))) * 3;
+			const FVector2D Bk = MySled->Pos - FVector2D(FMath::Cos(FMath::DegreesToRadians(MySled->Yaw)), FMath::Sin(FMath::DegreesToRadians(MySled->Yaw))) * 3;
 			UE_LOG(LogTemp, Display, TEXT("TEST sled top %.1f m/s, pack behind %.2f: OK"), SledTop, Fd.PackAt(Bk.X, Bk.Y));
 			Check(TEXT("Enter gets on the snowmobile and W drives it"), bRiding && SledTop > 6);
 			Check(TEXT("snowmobile packs a rut"), Fd.PackAt(Bk.X, Bk.Y) > 0.3f);
@@ -1675,16 +1811,16 @@ void AGroomer::InputTest(float Dt)
 		JumpPass = 109;
 		Check(TEXT("F gets out of the groomer"), bWalking && Within() == EVehicle::Groomer);
 		Press(EKeys::F, false);
-		SledFrom = Mode->Walker->Pos;
-		StakeCmd = Mode->Walker->Steps;
+		SledFrom = MyFeet->Pos;
+		StakeCmd = MyFeet->Steps;
 		Press(EKeys::W, true);
 	}
 	if (JumpPass == 109 && DemoTime > 28.9f)
 	{
 		JumpPass = 110;
-		const double Went = FVector2D::Distance(SledFrom, Mode->Walker->Pos);
-		UE_LOG(LogTemp, Display, TEXT("TEST walked %.1f m in %d steps: OK"), Went, Mode->Walker->Steps - int32(StakeCmd));
-		Check(TEXT("W walks, one step after another"), Went > 1 && Went < 4 && Mode->Walker->Steps - StakeCmd >= 2);
+		const double Went = FVector2D::Distance(SledFrom, MyFeet->Pos);
+		UE_LOG(LogTemp, Display, TEXT("TEST walked %.1f m in %d steps: OK"), Went, MyFeet->Steps - int32(StakeCmd));
+		Check(TEXT("W walks, one step after another"), Went > 1 && Went < 4 && MyFeet->Steps - StakeCmd >= 2);
 		Press(EKeys::W, false);
 		Press(EKeys::D, true);
 	}
@@ -1692,10 +1828,10 @@ void AGroomer::InputTest(float Dt)
 	{
 		// Straight at the side of the machine.
 		JumpPass = 111;
-		const FVector2D N(FMath::Cos(FMath::DegreesToRadians(Yaw)), FMath::Sin(FMath::DegreesToRadians(Yaw))), D = Mode->Walker->Pos - Pos;
+		const FVector2D N(FMath::Cos(FMath::DegreesToRadians(Yaw)), FMath::Sin(FMath::DegreesToRadians(Yaw))), D = MyFeet->Pos - Pos;
 		Check(TEXT("the groomer is solid"), FMath::Abs(D | N) > 2.6 || FMath::Abs(D | FVector2D(-N.Y, N.X)) > 2.05);
 		Press(EKeys::D, false);
-		Mode->Walker->PlaceAt(Pos + FVector2D(N.Y, -N.X) * 2.6, Yaw);
+		MyFeet->PlaceAt(Pos + FVector2D(N.Y, -N.X) * 2.6, Yaw);
 		Press(EKeys::F, true);
 	}
 	if (JumpPass == 111 && DemoTime > 31.5f)
@@ -1733,38 +1869,38 @@ void AGroomer::InputTest(float Dt)
 		SetTool(ETool::None);
 		Check(TEXT("B lands, and the lamp tool takes off and lands by itself"), bLanded && bUp && !bFly);
 		SwitchTo(EVehicle::Skis);
-		Mode->Skier->PlaceAt(FVector2D(-22, -1930), 90);
+		MySkis->PlaceAt(FVector2D(-22, -1930), 90);
 		Press(EKeys::G, true);
 	}
-	const double Gap = FVector2D::Distance(Puller().Pos, Mode->Skier->Pos);
+	const double Gap = FVector2D::Distance(Puller().Pos, MySkis->Pos);
 	if (JumpPass == 115 && DemoTime > 33.6f)
 	{
 		JumpPass = 116;
-		Check(TEXT("G on skis brings a horse"), bRope && Mode->Horse->bOut && !Mode->Horse->IsHidden() && bPartner && bSkiing && Gap > 5 && Gap < 12);
+		Check(TEXT("G on skis brings a horse"), bRope && MyHorse->bOut && !MyHorse->IsHidden() && bPartner && bSkiing && Gap > 5 && Gap < 12);
 		Press(EKeys::G, false);
 		Press(EKeys::W, true);
 	}
 	if (JumpPass == 116 && DemoTime > 37.6f)
 	{
 		JumpPass = 117;
-		UE_LOG(LogTemp, Display, TEXT("TEST towed at %.1f m/s, asked for %.1f, rope %.1f m: OK"), Mode->Skier->Speed(), TowPace, Gap);
-		Check(TEXT("the rope pulls, and W asks for more"), bRope && Mode->Skier->Speed() > 6 && TowPace > 15 && Gap < 12.5);
+		UE_LOG(LogTemp, Display, TEXT("TEST towed at %.1f m/s, asked for %.1f, rope %.1f m: OK"), MySkis->Speed(), TowPace, Gap);
+		Check(TEXT("the rope pulls, and W asks for more"), bRope && MySkis->Speed() > 6 && TowPace > 15 && Gap < 12.5);
 		Press(EKeys::W, false);
 		Press(EKeys::D, true);
 		{
-			const AHorse& Hr = *Mode->Horse;
+			const AHorse& Hr = *MyHorse;
 			const FVector2D Way = Hr.Vel.GetSafeNormal();
 			float Print = 0;
 			for (float A = 1; A < 6; A += 0.25f) for (float L = -0.5f; L <= 0.5f; L += 0.25f) Print = FMath::Max(Print, Mode->Terrain->Field.PackAt(Hr.Pos.X - Way.X * A - Way.Y * L, Hr.Pos.Y - Way.Y * A + Way.X * L));
 			UE_LOG(LogTemp, Display, TEXT("TEST %d hoofbeats, snow under them packed to %.2f: OK"), Hr.Steps, Print);
 			Check(TEXT("the horse leaves hoofprints"), Hr.Steps > 15 && Print > 0.2f);
 		}
-		StakeCmd = Mode->Skier->Yaw;
+		StakeCmd = MySkis->Yaw;
 	}
 	if (JumpPass == 117 && DemoTime > 38.3f)
 	{
 		JumpPass = 118;
-		Check(TEXT("D carves out to the side on the rope"), bRope && FMath::FindDeltaAngleDegrees(StakeCmd, Mode->Skier->Yaw) > 8);
+		Check(TEXT("D carves out to the side on the rope"), bRope && FMath::FindDeltaAngleDegrees(StakeCmd, MySkis->Yaw) > 8);
 		Press(EKeys::D, false);
 		Press(EKeys::G, true);
 	}
@@ -1774,14 +1910,14 @@ void AGroomer::InputTest(float Dt)
 		Check(TEXT("G lets go"), !bRope && bSkiing);
 		Press(EKeys::G, false);
 		SwitchTo(EVehicle::Snowmobile);
-		Mode->Sled->PlaceAt(FVector2D(-14, -1930), 90);
+		MySled->PlaceAt(FVector2D(-14, -1930), 90);
 	}
 	if (JumpPass == 119 && DemoTime > 38.9f) { JumpPass = 120; Press(EKeys::G, true); Press(EKeys::W, true); }
 	if (JumpPass == 120 && DemoTime > 41.5f)
 	{
 		JumpPass = 121;
-		UE_LOG(LogTemp, Display, TEXT("TEST friend at %.1f m/s behind sled at %.1f, rope %.1f m: OK"), Mode->Skier->Speed(), Mode->Sled->Speed(), Gap);
-		Check(TEXT("G on the sled takes a friend in tow"), bRope && !bSkiing && Mode->Skier->Speed() > 5 && Gap > 5 && Gap < 12.5);
+		UE_LOG(LogTemp, Display, TEXT("TEST friend at %.1f m/s behind sled at %.1f, rope %.1f m: OK"), MySkis->Speed(), MySled->Speed(), Gap);
+		Check(TEXT("G on the sled takes a friend in tow"), bRope && !bSkiing && MySkis->Speed() > 5 && Gap > 5 && Gap < 12.5);
 		Press(EKeys::G, false);
 		Press(EKeys::W, false);
 		SwitchTo(EVehicle::Groomer);
@@ -1894,7 +2030,7 @@ void AGroomer::RinkTest(float Dt)
 			Check(TEXT("tracks and tiller spare the ice, a blade clears it"), bWhole && bCovered && Fd.IceAt(Back.Pos.X, Back.Pos.Y) > 0.95f && FMath::IsNearlyEqual(Fd.SurfaceAt(Back.Pos.X, Back.Pos.Y), Back.Z, 0.005f));
 		}
 		SwitchTo(EVehicle::Foot);
-		Mode->Walker->PlaceAt(Mode->Rink->Rinks[0].ToWorld(-8, 0), Mode->Rink->Rinks[0].Yaw);
+		MyFeet->PlaceAt(Mode->Rink->Rinks[0].ToWorld(-8, 0), Mode->Rink->Rinks[0].Yaw);
 		CamYaw = 0;
 		CamFollow = HereYaw();
 		Press(EKeys::F, true);
@@ -1911,7 +2047,7 @@ void AGroomer::RinkTest(float Dt)
 	{
 		JumpPass = 124;
 		UE_LOG(LogTemp, Display, TEXT("TEST skating at %.1f m/s after 2 s: OK"), Ride().Speed());
-		Check(TEXT("W strides away"), Ride().Speed() > 3 && Mode->Skater->OnIce());
+		Check(TEXT("W strides away"), Ride().Speed() > 3 && MySkates->OnIce());
 		Press(EKeys::W, false);
 		Press(EKeys::SpaceBar, true);
 	}
@@ -1924,14 +2060,14 @@ void AGroomer::RinkTest(float Dt)
 	if (JumpPass == 125 && DemoTime > 11.8f)
 	{
 		JumpPass = 126;
-		Mode->Skater->PlaceAt(Mode->Rink->Rinks[0].ToWorld(-8, 0), Mode->Rink->Rinks[0].Yaw);
-		Mode->Skater->Vel = (Mode->Rink->Rinks[0].ToWorld(1, 0) - Mode->Rink->Rinks[0].Pos) * 6;
-		SledFrom = Mode->Skater->Pos;
+		MySkates->PlaceAt(Mode->Rink->Rinks[0].ToWorld(-8, 0), Mode->Rink->Rinks[0].Yaw);
+		MySkates->Vel = (Mode->Rink->Rinks[0].ToWorld(1, 0) - Mode->Rink->Rinks[0].Pos) * 6;
+		SledFrom = MySkates->Pos;
 	}
 	if (JumpPass == 126 && DemoTime > 12.8f)
 	{
 		JumpPass = 127;
-		const double Ran = FVector2D::Distance(SledFrom, Mode->Skater->Pos);
+		const double Ran = FVector2D::Distance(SledFrom, MySkates->Pos);
 		UE_LOG(LogTemp, Display, TEXT("TEST glided %.1f m in a second, now %.1f m/s: OK"), Ran, Ride().Speed());
 		Check(TEXT("skates glide by themselves"), Ran > 4.5 && Ride().Speed() > 4.5f);
 		Press(EKeys::S, true);
@@ -2304,7 +2440,7 @@ void AGroomer::RinkDemo(float Dt)
 	// Round and round, then a jump, a stop, and the same at night.
 	const float S = T - IceAt, Was = Old - IceAt;
 	auto Now = [&](float When) { return Was < When && S >= When; };
-	ASkater& K = *Mode->Skater;
+	ASkater& K = *MySkates;
 	const FVector2D Q = Rk().ToLocal(K.Pos);
 	const double Ang = FMath::Atan2(Q.Y / 4.2, Q.X / 10.5) + 0.55;
 	const FVector2D Goal = Rk().ToWorld(FMath::Cos(Ang) * 10.5f, FMath::Sin(Ang) * 4.2f) - K.Pos;
@@ -2349,7 +2485,7 @@ void AGroomer::SkiDemo(float Dt)
 {
 	// Turns down the lift line, then a kicker with a full spin.
 	FSnowField& F = Mode->Terrain->Field;
-	ASkier& Sk = *Mode->Skier;
+	ASkier& Sk = *MySkis;
 	const FVector2D Top = Mode->Scenery->LiftTop, Dn = (Mode->Scenery->LiftBottom - Top).GetSafeNormal(), Rt(-Dn.Y, Dn.X);
 	const float Face = FMath::RadiansToDegrees(FMath::Atan2(Dn.Y, Dn.X));
 	constexpr float JumpAt = 330;
@@ -2455,7 +2591,7 @@ void AGroomer::SkijorDemo(float Dt)
 {
 	// Behind the horse along a winding trail, weaving from side to side; then a friend behind the snowmobile.
 	ASnowmobile& S = Puller();
-	ASkier& K = *Mode->Skier;
+	ASkier& K = *MySkis;
 	static float Fast = 0, Longest = 0, Astray = 0, Wide = 0;
 	static int32 Lost = 0;
 	static int32 Spot = 0;
@@ -2521,7 +2657,7 @@ void AGroomer::SkijorDemo(float Dt)
 		if (bFree) { FPlatformMisc::RequestExit(false); Mode = nullptr; return; }
 		SwitchTo(EVehicle::Snowmobile);
 		bFly = false;
-		Mode->Sled->PlaceAt(From, 90);
+		MySled->PlaceAt(From, 90);
 		ToggleRope();
 		CamFollow = 90;
 		CamSmooth = Here3() * 100;
@@ -2661,7 +2797,7 @@ void AGroomer::WalkDemo(float Dt)
 	DemoTime += Dt;
 	auto At = [&](float When) { return Old < When && DemoTime >= When; };
 	auto Shoot = [&](const TCHAR* Name) { FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Shots") / Name, true, false); };
-	AWalker& Me = *Mode->Walker;
+	AWalker& Me = *MyFeet;
 	static FVector2D From;
 	static int32 Steps0 = 0;
 	auto Report = [&](const TCHAR* What, float Secs) { UE_LOG(LogTemp, Display, TEXT("DEMO %s: %.1f m/s, %d steps, firmness %.2f"), What, FVector2D::Distance(From, Me.Pos) / Secs, Me.Steps - Steps0, Me.Firmness); };
@@ -2703,7 +2839,7 @@ void AGroomer::SledDemo(float Dt)
 {
 	// Powder turns, then a run at a finished kicker.
 	FSnowField& F = Mode->Terrain->Field;
-	ASnowmobile& Sled = *Mode->Sled;
+	ASnowmobile& Sled = *MySled;
 	static float Entry = 0, High = 0;
 	if (DemoTime == 0)
 	{

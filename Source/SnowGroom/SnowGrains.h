@@ -40,6 +40,15 @@ public:
 	double LooseVolume() const;
 	/** Snow currently being pushed by the blade (m3). */
 	float BladeLoad() const { return Carried; }
+	static constexpr int32 Bins = 24;
+	/** Grains in front of each part of the blade, left to right. */
+	int32 Ahead[Bins] = {};
+	/**
+	 * Another player's loose snow. Every grain tumbles here as well, but the snow itself is theirs: what comes to rest just
+	 * goes, since the surface it became arrives from them, and the heap is kept to what they say it is.
+	 */
+	bool bShadow = false;
+	int32 Want[Bins] = {};
 
 	/** Continuous surface over heaped grains, on a world-aligned grid round the blade. Nodes without a heap sit below ground. */
 	static constexpr int32 SkinN = 112;
@@ -58,7 +67,6 @@ public:
 	static constexpr int32 Slots = Max + 1500;
 
 private:
-	static constexpr int32 Bins = 24;
 	static constexpr int32 PatchN = 128;       // 32 m of 25 cm nodes, scrolling with the machine
 	static constexpr int32 HashN = 1 << 14;
 

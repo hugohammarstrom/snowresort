@@ -10,9 +10,10 @@ class ASkater : public AWalker
 	GENERATED_BODY()
 public:
 	ASkater();
-	virtual void Init(ASnowGameMode* InMode) override;
+	virtual void Init(ASnowGameState* InMode) override;
 	virtual void Drive(float Dt, float Throttle, float Steer, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray) override { ASnowmobile::Drive(Dt, Throttle, Steer, Grains, Spray); }
 	virtual void Pose(float Dt, bool bRidden, bool bLight) override;
+	virtual void Coast(float Dt) override;
 	virtual void PlaceAt(const FVector2D& P, float InYaw) override;
 	void Jump() { bHop = true; }
 	bool Fallen() const { return Down > 0; }
@@ -22,6 +23,7 @@ public:
 	int32 HalfTurns = 0;          // of the latest jump
 
 protected:
+	virtual void NetPose(FArchive& Ar) override;
 	virtual void Control(float Dt, float Throttle, float Steer, const FGround& G, float& Fwd, float& Side) override;
 	virtual void Landed(float Impact) override;
 	virtual void Crashed() override;
@@ -34,6 +36,8 @@ private:
 	float Push(int32 I) const;
 	float Ice = 0, Glide = 0, Power = 0, Skid = 0, SkidSide = 1, Edge = 0, Down = 0, Spin = 0;   // Glide: 0..1 through one stride with each leg; Power: how hard
 	bool bHop = false, bBack = false;
+	/** The blades scratch the ice wherever this player is seen to skate. */
+	void Carve();
 	FVector Cut[2];
 	bool bCutting[2] = { false, false };
 };

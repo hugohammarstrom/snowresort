@@ -3,7 +3,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGrains.h"
 #include "SnowTerrain.h"
 
@@ -32,7 +32,7 @@ AHorse::AHorse()
 	}
 }
 
-void AHorse::Init(ASnowGameMode* InMode)
+void AHorse::Init(ASnowGameState* InMode)
 {
 	Mode = InMode;
 	UMaterialInterface* Toon = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Toon.M_Toon"));
@@ -201,4 +201,18 @@ void AHorse::Pose(float Dt, bool bOutNow, bool bLight)
 		Uppers[I]->SetRelativeRotation(FRotator(FMath::RadiansToDegrees(Swing + 0.35f * Fold - Hock), 0, 0));
 		Lowers[I]->SetRelativeRotation(FRotator(FMath::RadiansToDegrees(2 * Hock - Fold), 0, 0));
 	}
+}
+
+void AHorse::NetPose(FArchive& Ar)
+{
+	Super::NetPose(Ar);
+	Ar << Stride << Amp << Run;
+	for (float& B : Beat) Ar << B;
+}
+
+void AHorse::Coast(float Dt)
+{
+	Super::Coast(Dt);
+	// The legs keep going between two messages.
+	if (const float V = Speed(); !bAir && V > 0.2f) Stride += V * Dt / (1.5f + 0.36f * V);
 }

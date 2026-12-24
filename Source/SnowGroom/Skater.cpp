@@ -3,7 +3,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGrains.h"
 #include "SnowRink.h"
 #include "SnowTerrain.h"
@@ -20,7 +20,7 @@ ASkater::ASkater()
 	}
 }
 
-void ASkater::Init(ASnowGameMode* InMode)
+void ASkater::Init(ASnowGameState* InMode)
 {
 	Super::Init(InMode);
 	FMeshKit B;
@@ -126,27 +126,48 @@ void ASkater::Crashed()
 	HalfTurns = 0;
 }
 
-void ASkater::Mark(float Dt, float Throttle, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray)
+void ASkater::NetPose(FArchive& Ar)
 {
-	FSnowField& F = Mode->Terrain->Field;
+	Super::NetPose(Ar);
+	Ar << YawRate << Ice << Glide << Power << Skid << SkidSide << Edge << Down << bBack;
+}
+
+void ASkater::Coast(float Dt)
+{
+	ASnowmobile::Coast(Dt);
+	if (Power > 0.02f) Glide = FMath::Frac(Glide + Dt / FMath::Lerp(0.85f, 1.3f, FMath::Clamp(Speed() / 9, 0.f, 1.f)));
+	Carve();
+}
+
+void ASkater::Carve()
+{
+	const FSnowField& F = Mode->Terrain->Field;
 	const FVector2D H = Toward(Yaw), R(-H.Y, H.X);
-	const float V = Vel.Size();
 	for (int32 I = 0; I < 2; ++I)
 	{
 		const FVector2D P = Pos + R * (I ? 1 : -1) * (0.12 + 0.34 * Push(I)) - H * 0.25 * Push(I);
 		const FVector Now(P, F.SurfaceAt(P.X, P.Y));
 		const bool bOn = !bAir && Down <= 0 && F.IceAt(P.X, P.Y) > 0.6f;
-		if (!bOn || !bCutting[I])
+		const double Far = FVector::Distance(Now, Cut[I]);
+		if (!bOn || !bCutting[I] || Far > 3)   // further than anyone slides between two frames: put there
 		{
 			bCutting[I] = bOn;
 			Cut[I] = Now;
 		}
-		else if (FVector::Distance(Now, Cut[I]) > 0.3)
+		else if (Far > 0.3)
 		{
 			Mode->Rink->Scratch(Cut[I], Now);
 			Cut[I] = Now;
 		}
 	}
+}
+
+void ASkater::Mark(float Dt, float Throttle, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray)
+{
+	FSnowField& F = Mode->Terrain->Field;
+	const FVector2D H = Toward(Yaw), R(-H.Y, H.X);
+	const float V = Vel.Size();
+	Carve();
 	if (!bAir && Ice < 0.5f && V > 0.1f)
 	{
 		FSnowTool T;

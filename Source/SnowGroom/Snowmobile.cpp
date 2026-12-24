@@ -3,7 +3,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowGrains.h"
 #include "SnowScenery.h"
@@ -38,7 +38,7 @@ ASnowmobile::ASnowmobile()
 	Lamp->SetVisibility(false);
 }
 
-void ASnowmobile::Init(ASnowGameMode* InMode)
+void ASnowmobile::Init(ASnowGameState* InMode)
 {
 	Mode = InMode;
 	UMaterialInterface* Toon = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Toon.M_Toon"));
@@ -102,6 +102,7 @@ void ASnowmobile::PlaceAt(const FVector2D& P, float InYaw)
 	VelZ = YawRate = AirTime = 0;
 	bAir = false;
 	bOut = true;
+	++Placed;
 	Z = Mode->Terrain->Field.SurfaceAt(P.X, P.Y);
 	SetActorHiddenInGame(false);
 }
@@ -272,14 +273,25 @@ void ASnowmobile::Mark(float Dt, float Throttle, FSnowGrains& Grains, TFunctionR
 			F.PressTrack(T, Odo, Travel * 0.4f, nullptr, false);
 		}
 	}
-	for (; Thrown >= FSnowGrains::Volume; Thrown -= FSnowGrains::Volume)
-		Grains.Emit(FVector(Pos - H * FMath::FRandRange(1.2, 1.5) + R * FMath::FRandRange(-0.25, 0.25), G + 0.2),
-			FVector(Vel * 0.35 - H * FMath::FRandRange(1, 3.5) * FMath::Max(0.f, Throttle) + R * FMath::FRandRange(-0.8, 0.8), FMath::FRandRange(0.8, 2.6)));
+	for (; Thrown >= FSnowGrains::Volume; Thrown -= FSnowGrains::Volume) Kick(Throttle, Grains);
 	// Roost
 	if (!bAir) SprayDebt += Dt * FMath::Lerp(75.f, 14.f, Pack) * (FMath::Max(0.f, Throttle) * 0.6f + FMath::Min(1.f, Speed() / 18) * 0.5f + FMath::Abs(YawRate) * 0.3f) * (Speed() > 1 || Throttle > 0 ? 1 : 0);
 	for (; SprayDebt >= 1; SprayDebt -= 1)
 		Spray(FVector(Pos - H * 1.35 + R * FMath::FRandRange(-0.25, 0.25), G + 0.12), FVector(Vel * 0.3 - H * 2.5 * FMath::Max(0.f, Throttle) - R * YawRate * 1.5, FMath::FRandRange(1.0, 3.2)), 0.2f);
 
+	if (bStepsGrains) Grains.Step(F, Shape(), Dt);
+}
+
+void ASnowmobile::Kick(float Throttle, FSnowGrains& Grains)
+{
+	const FVector2D H = Heading(Yaw), R(-H.Y, H.X);
+	++Kicked;
+	Grains.Emit(FVector(Pos - H * FMath::FRandRange(1.2, 1.5) + R * FMath::FRandRange(-0.25, 0.25), Z + 0.2),
+		FVector(Vel * 0.35 - H * FMath::FRandRange(1, 3.5) * FMath::Max(0.f, Throttle) + R * FMath::FRandRange(-0.8, 0.8), FMath::FRandRange(0.8, 2.6)));
+}
+
+FGrainMachine ASnowmobile::Shape() const
+{
 	FGrainMachine M;
 	M.Frame = Frame();
 	M.Velocity = FVector(Vel, VelZ);
@@ -287,7 +299,7 @@ void ASnowmobile::Mark(float Dt, float Throttle, FSnowGrains& Grains, TFunctionR
 	M.BladeLift = 100;
 	M.TrackHalfW = 0.3f;
 	M.TrackHalfL = 0.8f;
-	if (bStepsGrains) Grains.Step(F, M, Dt);
+	return M;
 }
 
 void ASnowmobile::Pose(float Dt, bool bRidden, bool bLight)
@@ -324,4 +336,45 @@ void ASnowmobile::Serialize(FArchive& Ar)
 		bOut = false;
 		SetActorHiddenInGame(true);
 	}
+}
+
+void ASnowmobile::Net(FArchive& Ar)
+{
+	const FVector2D P0 = Pos;
+	const float Z0 = Z, Yaw0 = Yaw;
+	const FVector Up0 = Up;
+	const bool bWasOut = bOut;
+	const uint8 PlacedBefore = Placed;
+	FVector3f U(Up);
+	FVector2f V(Vel);
+	Ar << bOut << Placed << Kicked << Pos << Z << Yaw << U << V << VelZ << bAir;
+	NetPose(Ar);
+	if (!Ar.IsLoading()) return;
+	Up = FVector(U).GetSafeNormal(1e-6, FVector::UpVector);
+	Vel = FVector2D(V);
+	AimPos = Pos;
+	AimZ = Z;
+	AimYaw = Yaw;
+	AimUp = Up;
+	SetActorHiddenInGame(!bOut);
+	if (!bWasOut || Placed != PlacedBefore || FVector2D::Distance(P0, Pos) > 15) return;   // fetched, swapped, or carried up the lift
+	Pos = P0;
+	Z = Z0;
+	Yaw = Yaw0;
+	Up = Up0;
+}
+
+void ASnowmobile::NetPose(FArchive& Ar) { Ar << Lean << SteerShown << Squat; }
+
+void ASnowmobile::Coast(float Dt)
+{
+	const float K = 1 - FMath::Exp(-14 * Dt);
+	AimPos += Vel * Dt;
+	AimZ += VelZ * Dt;
+	Pos += Vel * Dt;
+	Z += VelZ * Dt;
+	Pos += (AimPos - Pos) * K;
+	Z += (AimZ - Z) * K;
+	Yaw = FRotator::NormalizeAxis(Yaw + FMath::FindDeltaAngleDegrees(Yaw, AimYaw) * K);
+	Up = FMath::Lerp(Up, AimUp, K).GetSafeNormal(1e-6, FVector::UpVector);
 }

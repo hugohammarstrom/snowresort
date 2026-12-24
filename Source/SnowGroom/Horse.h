@@ -10,8 +10,9 @@ class AHorse : public ASnowmobile
 	GENERATED_BODY()
 public:
 	AHorse();
-	virtual void Init(ASnowGameMode* InMode) override;
+	virtual void Init(ASnowGameState* InMode) override;
 	virtual void Pose(float Dt, bool bOutNow, bool bLight) override;
+	virtual void Coast(float Dt) override;
 	/** The swingletree behind the hocks, where the traces meet. */
 	virtual FVector Hitch() const override;
 	static constexpr float TopSpeed = 16;   // m/s, flat out on packed snow
@@ -19,6 +20,7 @@ public:
 	float Firmness = 1;           // of the snow under the last one
 
 protected:
+	virtual void NetPose(FArchive& Ar) override;
 	virtual void Control(float Dt, float Throttle, float Steer, const FGround& G, float& Fwd, float& Side) override;
 	virtual void Mark(float Dt, float Throttle, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray) override;
 

@@ -517,10 +517,51 @@ bool ASnowPark::RemoveNearest(const FVector2D& P)
 {
 	const int32 I = Nearest(P, 25);
 	if (I == INDEX_NONE) return false;
+	RemoveDesign(I);
+	return true;
+}
+
+void ASnowPark::RemoveDesign(int32 I)
+{
 	Outlines[I]->DestroyComponent();
 	Outlines.RemoveAt(I);
 	Designs.RemoveAt(I);
-	return true;
+}
+
+int32 ASnowPark::SetDesign(const FSnowDesign& D)
+{
+	int32 I = Designs.IndexOfByPredicate([&](const FSnowDesign& O) { return O.Id == D.Id; });
+	if (I == INDEX_NONE)
+	{
+		I = Designs.AddDefaulted();
+		Outlines.Add(NewOutline());
+	}
+	Designs[I] = D;
+	Designs[I].Measure(Terrain->Field);
+	Draw(Outlines[I], D, FColor(255, 150, 30, 0));
+	return I;
+}
+
+int32 ASnowPark::SetLine(uint32 Id, const TArray<FVector>& Stakes)
+{
+	int32 I = Lines.IndexOfByPredicate([Id](const FGradeLine& L) { return L.Id == Id; });
+	if (I == INDEX_NONE)
+	{
+		I = bLineOpen ? Lines.Num() - 1 : Lines.Num();   // the line being staked here stays last
+		Lines.InsertDefaulted(I);
+		Lines[I].Id = Id;
+	}
+	Lines[I].Stakes = Stakes;
+	Lines[I].Rebuild();
+	bStakesDirty = true;
+	return I;
+}
+
+void ASnowPark::RemoveLine(int32 I)
+{
+	if (I == Lines.Num() - 1) bLineOpen = false;
+	Lines.RemoveAt(I);
+	bStakesDirty = true;
 }
 
 void ASnowPark::Tick(float Dt)

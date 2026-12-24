@@ -1,9 +1,10 @@
 // Skijoring: a rope from a horse to the player on skis. Or from the snowmobile, with the player driving and a friend on skis.
 #include "Components/InstancedStaticMeshComponent.h"
+#include "EngineUtils.h"
 #include "Groomer.h"
 #include "Horse.h"
 #include "Skier.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowScenery.h"
 #include "SnowTerrain.h"
@@ -16,9 +17,18 @@ namespace
 	constexpr int32 RopeParts = 12;
 	FVector2D Toward(float Yaw) { const double R = FMath::DegreesToRadians(Yaw); return FVector2D(FMath::Cos(R), FMath::Sin(R)); }
 	float YawTo(const FVector2D& D) { return FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)); }
+	constexpr float SledFeels = 0.25f, HorseFeels = 0.15f;   // several times the weight, so they feel a share of the pull
+	/** An elastic rope can only pull. In m/s2 on the skier. */
+	float RopePull(float Stretch, float Apart) { return Stretch > 0 ? FMath::Clamp(30 * Stretch + 6 * Apart, 0.f, 45.f) : 0.f; }
+	/** The skis swing back in behind the sled when left alone, and cannot be turned away from the pull. */
+	float SwingIn(float Turn, float Off)
+	{
+		if (FMath::Abs(Turn) < 0.1f || (Off * Turn < 0 && FMath::Abs(Off) > 65)) return FMath::Clamp(Off / 25, -1.f, 1.f);
+		return Off * Turn < 0 && FMath::Abs(Off) > 50 ? 0 : Turn;
+	}
 }
 
-ASnowmobile& AGroomer::Puller() const { return bSkiing ? static_cast<ASnowmobile&>(*Mode->Horse) : *Mode->Sled; }
+ASnowmobile& AGroomer::Puller() const { return bSkiing ? static_cast<ASnowmobile&>(*MyHorse) : *MySled; }
 
 void AGroomer::ToggleRope()
 {
@@ -28,9 +38,29 @@ void AGroomer::ToggleRope()
 		DropRope(bSkiing ? TEXT("Let go of the rope - G to grab it again") : TEXT("Your friend let go - G to go again"));
 		return;
 	}
+	if (bSkiing && Tied.IsValid())
+	{
+		LetGo(TEXT("Let go of the rope - G to grab it again"));
+		return;
+	}
+	if (Mode->Networked())
+	{
+		bool bAny = false;
+		if (!bSkiing)
+			for (TActorIterator<AGroomer> It(GetWorld()); It; ++It)
+				if (Pulls(**It)) { Call(**It, ECall::DropRope); bAny = true; }
+		if (bAny) return;
+		// A friend within reach comes before anyone made up.
+		if (AGroomer* O = RopeMate())
+		{
+			if (bSkiing) Grab(*O);
+			else { Call(*O, ECall::TakeRope); Say(TEXT("Threw the rope to ") + O->PlayerName()); }
+			return;
+		}
+	}
 	ASnowmobile& Me = Ride();
-	ASnowmobile& Other = bSkiing ? Puller() : *Mode->Skier;
-	if (Me.bAir || ((bSkiing || bPartner) && Mode->Skier->Fallen()))
+	ASnowmobile& Other = bSkiing ? Puller() : *MySkis;
+	if (Me.bAir || ((bSkiing || bPartner) && MySkis->Fallen()))
 	{
 		Say(TEXT("Wait until everyone is on their feet"));
 		return;
@@ -62,7 +92,7 @@ void AGroomer::DropRope(const TCHAR* Why)
 	bRope = bOnTrail = false;
 	TowPace = 0;
 	const ASnowmobile& S = Puller();
-	const ASkier& K = *Mode->Skier;
+	const ASkier& K = *MySkis;
 	UE_LOG(LogTemp, Display, TEXT("Rope dropped: %s (%.1f m, puller %.1f m/s, skis %.1f m/s at %.0f degrees, at %.1f %.1f)"), Why, FVector2D::Distance(S.Pos, K.Pos), S.Speed(), K.Speed(), FMath::FindDeltaAngleDegrees(K.Yaw, YawTo(S.Pos - K.Pos)), K.Pos.X, K.Pos.Y);
 	Say(Why);
 }
@@ -70,9 +100,10 @@ void AGroomer::DropRope(const TCHAR* Why)
 void AGroomer::EndTow()
 {
 	bRope = bPartner = bOnTrail = false;
+	Tied = nullptr;
 	TowPace = DriverThrottle = DriverSteer = 0;
-	Mode->Horse->bOut = false;       // trots off home
-	Mode->Sled->bStepsGrains = Mode->Skier->bStepsGrains = true;
+	MyHorse->bOut = false;       // trots off home
+	MySled->bStepsGrains = MySkis->bStepsGrains = true;
 }
 
 void AGroomer::KeepOff(ASnowmobile& R) const
@@ -108,7 +139,7 @@ void AGroomer::SteerDriver(float Dt)
 	}
 	if (!bOnTrail)
 	{
-		if (!Mode->Skier->bAir) TowYaw += SledSteer * 24 * Dt;
+		if (!MySkis->bAir) TowYaw += SledSteer * 24 * Dt;
 		TowYaw = S.Yaw + FMath::Clamp(FMath::FindDeltaAngleDegrees(S.Yaw, TowYaw), -60.f, 60.f);
 	}
 
@@ -152,7 +183,7 @@ void AGroomer::SteerDriver(float Dt)
 void AGroomer::DriveTow(float Dt)
 {
 	ASnowmobile& S = Puller();
-	ASkier& K = *Mode->Skier;
+	ASkier& K = *MySkis;
 	const FVector2D Line = S.Pos - K.Pos;
 	const float Dist = Line.Size(), Closing = (K.Vel - S.Vel) | Line.GetSafeNormal();
 	float SkiGas, SkiTurn = bSkiing ? SledSteer : 0;
@@ -181,10 +212,7 @@ void AGroomer::DriveTow(float Dt)
 	}
 	if (bRope && !K.bAir)
 	{
-		// The skis swing back in behind when left alone, and cannot be turned away from the pull.
-		const float Off = FMath::FindDeltaAngleDegrees(K.Yaw, YawTo(Line));
-		if (FMath::Abs(SkiTurn) < 0.1f || (Off * SkiTurn < 0 && FMath::Abs(Off) > 65)) SkiTurn = FMath::Clamp(Off / 25, -1.f, 1.f);
-		else if (Off * SkiTurn < 0 && FMath::Abs(Off) > 50) SkiTurn = 0;
+		SkiTurn = SwingIn(SkiTurn, FMath::FindDeltaAngleDegrees(K.Yaw, YawTo(Line)));
 	}
 
 	auto Throw = [this](const FVector& At, const FVector& V, float Size) { Spray(At, V, Size); };
@@ -199,10 +227,9 @@ void AGroomer::DriveTow(float Dt)
 		const float Stretch = D.Size() - RopeLength, Apart = (S.Vel - K.Vel) | N;
 		if (bRope && Stretch > 0)
 		{
-			// An elastic rope can only pull. What is in front is several times the weight, and feels a fraction of it.
-			const float Pull = FMath::Clamp(30 * Stretch + 6 * Apart, 0.f, 45.f);
+			const float Pull = RopePull(Stretch, Apart);
 			K.Vel += N * Pull * H;
-			S.Vel -= N * Pull * (bSkiing ? 0.15f : 0.25f) * H;
+			S.Vel -= N * Pull * (bSkiing ? HorseFeels : SledFeels) * H;
 			// Swinging out is quicker than going straight, but legs only hold so much of it.
 			if (K.Speed() > 1.35f * S.Speed() + 2) K.Vel *= FMath::Exp(-3 * H);
 			if (Stretch > RopeGive) DropRope(bSkiing ? TEXT("The rope slipped out of your hands - G to grab it again") : TEXT("Your friend lost the rope - G to go again"));
@@ -218,13 +245,109 @@ void AGroomer::DriveTow(float Dt)
 	if (bRope && K.Fallen()) DropRope(bSkiing ? TEXT("Ouch! G to grab the rope again") : TEXT("Your friend fell - G to go again"));
 }
 
+// --- Between two players. The skier decides whether the rope is held and works out the pull, and the driver feels a share of it.
+
+/** Someone near enough to pass the rope to, who is on the right machine for it. */
+AGroomer* AGroomer::RopeMate() const
+{
+	AGroomer* Best = nullptr;
+	double Near = RopeLength + 3;
+	if (!bRiding || bWalking || !Mode->Networked()) return nullptr;
+	for (TActorIterator<AGroomer> It(GetWorld()); It; ++It)
+	{
+		const AGroomer& O = **It;
+		if (&O == this || !O.Mode || !O.bPosed || O.bPartner) continue;
+		if (bSkiing ? O.Vehicle() != EVehicle::Snowmobile : !O.bSkiing || O.Tied.IsValid()) continue;
+		const double D = FVector::Distance(Here3(), O.Here3());
+		if (D < Near) { Near = D; Best = *It; }
+	}
+	return Best;
+}
+
+FString AGroomer::RopeHint() const
+{
+	if (bRope || Tied.IsValid()) return TEXT("let go");
+	if (Mode->Networked())
+	{
+		if (!bSkiing) for (TActorIterator<AGroomer> It(GetWorld()); It; ++It) if (Pulls(**It)) return TEXT("let go");
+		if (const AGroomer* O = RopeMate()) return (bSkiing ? TEXT("hold on to ") : TEXT("tow ")) + O->PlayerName();
+	}
+	return bSkiing ? TEXT("skijoring") : TEXT("tow skier");
+}
+
+void AGroomer::Grab(AGroomer& O)
+{
+	if (MySkis->Fallen() || MySkis->bAir)
+	{
+		Say(TEXT("Wait until everyone is on their feet"));
+		return;
+	}
+	EndTow();
+	Tied = &O;
+	Tug = 0;
+	Say(FString::Printf(TEXT("On %s's rope - A/D carve, S brakes when it is slack, G lets go"), *O.PlayerName()));
+}
+
+void AGroomer::LetGo(const FString& Why)
+{
+	Tied = nullptr;
+	Say(Why);
+}
+
+/** Skiing behind a friend's snowmobile. */
+void AGroomer::HangOn(float Dt)
+{
+	AGroomer& O = *Tied;
+	const ASnowmobile& S = *O.MySled;
+	ASkier& K = *MySkis;
+	auto Throw = [this](const FVector& At, const FVector& V, float Size) { Spray(At, V, Size); };
+	const FVector2D Line = S.Pos - K.Pos;
+	const float Dist = Line.Size();
+	const bool bSlack = Dist < RopeLength - 0.5f;
+	float Gas = SledThrottle, Turn = SledSteer;
+	if (!bSlack) Gas = Gas < 0 && S.Speed() < 1 ? -1 : 0;   // braking against a tight rope only wears out the arms
+	if (!K.bAir && Dist > 2) Turn = SwingIn(Turn, FMath::FindDeltaAngleDegrees(K.Yaw, YawTo(Line)));
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt(FMath::Max(FMath::Max(S.Speed(), K.Speed()) * Dt / 0.25f, Dt / 0.012f)), 1, 10);
+	const float H = Dt / Steps;
+	float Stretch = 0, Pulled = 0;
+	for (int32 I = 0; I < Steps; ++I)
+	{
+		K.Drive(H, Gas, Turn, Grains, Throw);
+		const FVector2D D = S.Pos + S.Vel * (H * (I + 1 - Steps)) - K.Pos, N = D.GetSafeNormal();
+		Stretch = D.Size() - RopeLength;
+		if (Stretch <= 0) continue;
+		const float Pull = RopePull(Stretch, (S.Vel - K.Vel) | N);
+		K.Vel += N * Pull * H;
+		Pulled += Pull / Steps;
+		if (K.Speed() > 1.35f * S.Speed() + 2) K.Vel *= FMath::Exp(-3 * H);
+	}
+	Tug = FMath::FInterpTo(Tug, Pulled, Dt, 10);
+	if (O.Vehicle() != EVehicle::Snowmobile) LetGo(O.PlayerName() + TEXT(" got off the snowmobile"));
+	else if (K.Fallen()) LetGo(TEXT("Ouch! G to grab the rope again"));
+	else if (Stretch > RopeGive + 1.5f) LetGo(TEXT("The rope slipped out of your hands - G to grab it again"));   // more give than alone: the other end is a moment old
+}
+
+/** The drag of friends on the rope. They say how hard it is: from here they look further behind than they are, by however long the news takes. */
+void AGroomer::FeelPull(float Dt)
+{
+	if (!Mode->Networked()) return;
+	ASnowmobile& S = *MySled;
+	for (TActorIterator<AGroomer> It(GetWorld()); It; ++It)
+	{
+		if (!Pulls(**It)) continue;
+		S.Vel -= (S.Pos - It->MySkis->Pos).GetSafeNormal() * It->Tug * SledFeels * Dt;
+	}
+}
+
 void AGroomer::DrawRope()
 {
-	Rope->SetVisibility(bRope);
-	if (!bRope) return;
-	const FVector A = Puller().Hitch(), B = Mode->Skier->Handle();
+	const bool bShow = bRope || (Tied.IsValid() && bSkiing);
+	Rope->SetVisibility(bShow);
+	if (!bShow) return;
+	const ASnowmobile& Front = bRope ? Puller() : *Tied->MySled;
+	const FVector A = Front.Hitch(), B = MySkis->Handle();
 	// Slack hangs down, as far as the snow.
-	const double Span = FVector::Distance(A, B), Sag = FMath::Sqrt(0.375 * Span * FMath::Max(0.0, RopeLength - FVector2D::Distance(Puller().Pos, Mode->Skier->Pos))) + 0.05;
+	const double Span = FVector::Distance(A, B), Sag = FMath::Sqrt(0.375 * Span * FMath::Max(0.0, RopeLength - FVector2D::Distance(Front.Pos, MySkis->Pos))) + 0.05;
 	auto At = [&](int32 I)
 	{
 		const double T = double(I) / RopeParts;

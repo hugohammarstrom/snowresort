@@ -141,6 +141,7 @@ void ASnowGear::Tow(const FVector2D& Hitch, float HitchYaw)
 {
 	if (!Cannons.IsValidIndex(Towed)) return;
 	FSnowCannon& C = Cannons[Towed];
+	C.bGliding = false;
 	const FVector2D D = Hitch - C.Pos;
 	// Drags behind like a trailer, and is shoved straight when backing up would fold it.
 	const float Free = D.Size() > 0.1 ? FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) : HitchYaw;
@@ -284,18 +285,29 @@ bool ASnowGear::RemoveNearest(const FVector2D& P, float MaxDist)
 		}
 	if (const int32 C = NearestCannon(P, D); C != INDEX_NONE)
 	{
-		for (int32 K = 2; K >= 0; --K)
-		{
-			CannonParts[C * 3 + K]->DestroyComponent();
-			CannonParts.RemoveAt(C * 3 + K);
-		}
-		Cannons.RemoveAt(C);
-		if (Towed == C) Towed = INDEX_NONE;
-		else if (Towed > C) --Towed;
-		for (FDrop& Dr : Drops) Dr.Cannon = Dr.Cannon == C ? -1 : Dr.Cannon > C ? Dr.Cannon - 1 : Dr.Cannon;
+		RemoveCannon(C);
 		return true;
 	}
 	if (Lamp == INDEX_NONE) return false;
+	RemoveLamp(Lamp);
+	return true;
+}
+
+void ASnowGear::RemoveCannon(int32 C)
+{
+	for (int32 K = 2; K >= 0; --K)
+	{
+		CannonParts[C * 3 + K]->DestroyComponent();
+		CannonParts.RemoveAt(C * 3 + K);
+	}
+	Cannons.RemoveAt(C);
+	if (Towed == C) Towed = INDEX_NONE;
+	else if (Towed > C) --Towed;
+	for (FDrop& Dr : Drops) Dr.Cannon = Dr.Cannon == C ? -1 : Dr.Cannon > C ? Dr.Cannon - 1 : Dr.Cannon;
+}
+
+void ASnowGear::RemoveLamp(int32 Lamp)
+{
 	for (int32 K = 1; K >= 0; --K)
 	{
 		LampParts[Lamp * 2 + K]->DestroyComponent();
@@ -304,7 +316,40 @@ bool ASnowGear::RemoveNearest(const FVector2D& P, float MaxDist)
 	Lights[Lamp]->DestroyComponent();
 	Lights.RemoveAt(Lamp);
 	Lamps.RemoveAt(Lamp);
-	return true;
+}
+
+int32 ASnowGear::SetCannon(uint32 Id, const FSnowCannon& New)
+{
+	int32 I = Cannons.IndexOfByPredicate([Id](const FSnowCannon& C) { return C.Id == Id; });
+	if (I == INDEX_NONE)
+	{
+		I = AddCannon(New.Pos, New.Yaw);
+		if (I == INDEX_NONE) return I;
+		Cannons[I].Id = Id;
+	}
+	FSnowCannon& C = Cannons[I];
+	C.Aim = New.Aim;
+	C.bOn = New.bOn;
+	if (I == Towed) return I;   // on our own hook
+	C.Yaw = New.Yaw;
+	C.Goal = New.Pos;
+	C.bGliding = C.Pos != C.Goal;
+	return I;
+}
+
+int32 ASnowGear::SetLamp(uint32 Id, const FVector& P, float Yaw)
+{
+	int32 I = Lamps.IndexOfByPredicate([Id](const FSlopeLamp& L) { return L.Id == Id; });
+	if (I == INDEX_NONE)
+	{
+		if (!AddLamp(FVector2D(P), Yaw)) return I;
+		I = Lamps.Num() - 1;
+		Lamps[I].Id = Id;
+	}
+	Lamps[I].Pos = P;
+	TurnLamp(I, Yaw - Lamps[I].Yaw);
+	Lamps[I].Yaw = Yaw;   // to the bit, or it would look changed
+	return I;
 }
 
 void ASnowGear::Fire(int32 Index, float Dt)
@@ -322,7 +367,7 @@ void ASnowGear::Fire(int32 Index, float Dt)
 		const float Life = FMath::FRandRange(1.7f, 2.3f), Land = Terrain->Field.SurfaceAt(To.X, To.Y);
 		FDrop& D = Drops[DropCursor];
 		DropCursor = (DropCursor + 1) % Drops.Num();
-		if (D.Volume > 0 && D.Age < D.Life) Terrain->Field.Sprinkle(FVector2D(D.P), 1.5f, D.Volume, Hardness);
+		if (bLaysSnow && D.Volume > 0 && D.Age < D.Life) Terrain->Field.Sprinkle(FVector2D(D.P), 1.5f, D.Volume, Hardness);
 		D.P = FVector(C.Pos + Heading(C.Yaw + C.Aim) * 0.9, C.Z + Muzzle.Z + 0.55);
 		// Aimed so that it comes down exactly where its snow is laid.
 		D.V = FVector(H * (FVector2D::Distance(To, FVector2D(D.P)) / Life), (Land - D.P.Z) / Life + 0.5f * Gravity * Life);
@@ -344,6 +389,11 @@ void ASnowGear::Tick(float Dt)
 	for (int32 I = 0; I < Cannons.Num(); ++I)
 	{
 		FSnowCannon& C = Cannons[I];
+		if (C.bGliding && I != Towed)
+		{
+			C.Pos = FMath::Vector2DInterpTo(C.Pos, C.Goal, Dt, 9);
+			if (FVector2D::Distance(C.Pos, C.Goal) < 0.01) { C.Pos = C.Goal; C.bGliding = false; }
+		}
 		C.Z = FMath::FInterpTo(C.Z, F.SurfaceAt(C.Pos.X, C.Pos.Y), Dt, 8);
 		C.Spin += (C.bOn ? 1500 : 0) * Dt;
 		if (C.bOn) Fire(I, Dt);
@@ -367,7 +417,7 @@ void ASnowGear::Tick(float Dt)
 		{
 			if (D.Volume > 0)
 			{
-				F.Sprinkle(FVector2D(D.P), 1.5f, D.Volume, Hardness);
+				if (bLaysSnow) F.Sprinkle(FVector2D(D.P), 1.5f, D.Volume, Hardness);
 				if (Cannons.IsValidIndex(D.Cannon)) Cannons[D.Cannon].Made += D.Volume;
 			}
 			D = FDrop();
@@ -382,7 +432,7 @@ void ASnowGear::Tick(float Dt)
 	Plume->SetVisibility(bAny);
 	if (bAny) Plume->BatchUpdateInstancesTransforms(0, DropXf, true, true, true);
 
-	if ((RelaxTimer += Dt) > 0.7f)
+	if (bLaysSnow && (RelaxTimer += Dt) > 0.7f)
 	{
 		RelaxTimer = 0;
 		for (const FSnowCannon& C : Cannons) if (C.bOn) F.Relax(C.Pos + Heading(C.Yaw + C.Aim) * 17, 11);

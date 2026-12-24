@@ -34,7 +34,7 @@ private:
 	struct FLook { FRotator Sun; FLinearColor SunCol; float SunInt, Ambient; FLinearColor Zenith, Horizon; float Stars, Fog; };
 	static const FLook Looks[4];
 	FLook Now, From;
-	float Blend = 1, Recapture = 0, SnowAmount = 0;
+	float Blend = 1, Recapture = 0, Up = 0, SnowAmount = 0;
 	TArray<FVector> FlakePos;
 	TArray<FTransform> FlakeXf;
 	void Apply();

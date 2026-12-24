@@ -10,9 +10,10 @@ class AWalker : public ASnowmobile
 	GENERATED_BODY()
 public:
 	AWalker();
-	virtual void Init(ASnowGameMode* InMode) override;
+	virtual void Init(ASnowGameState* InMode) override;
 	virtual void Drive(float Dt, float Throttle, float Steer, FSnowGrains& Grains, TFunctionRef<void(const FVector&, const FVector&, float)> Spray) override;
 	virtual void Pose(float Dt, bool bRidden, bool bLight) override;
+	virtual void Coast(float Dt) override;
 	void Hop() { bLaunch = !bAir; }
 	float LookYaw = 0;            // forward means this way
 	bool bRun = false;
@@ -21,6 +22,7 @@ public:
 	float Firmness = 1;           // of the snow under the last one
 
 protected:
+	virtual void NetPose(FArchive& Ar) override;
 	static constexpr float Thigh = 0.42f, Shin = 0.44f, Sole = 0.05f;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Shins;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Arms;

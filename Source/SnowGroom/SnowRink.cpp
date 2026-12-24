@@ -4,7 +4,7 @@
 #include "Groomer.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowPark.h"
 #include "SnowScenery.h"
@@ -75,6 +75,7 @@ void FRink::Measure(const FSnowField& Field, float Step)
 	int32 N = 0, Good = 0;
 	double Need = 0, High = 0, Ice = 0;
 	float Worst = 0;
+	bHole = false;
 	Over(*this, Step, [&](const FVector2D& P)
 	{
 		const float Low = Z - Field.SurfaceAt(P.X, P.Y);
@@ -83,6 +84,7 @@ void FRink::Measure(const FSnowField& Field, float Step)
 		Need += FMath::Max(0.f, Low);
 		High += FMath::Max(0.f, -Low - 0.3f * (1 - Field.PackAt(P.X, P.Y)));   // the rest goes down under the tracks
 		Ice += Field.IceAt(P.X, P.Y);
+		bHole |= Low > 0.02f && Outside(P) < -0.5f;
 		if (Low <= Worst) return;
 		Worst = Low;
 		LowAt = P;
@@ -119,7 +121,7 @@ UStaticMeshComponent* ASnowRink::NewMarks()
 	return C;
 }
 
-void ASnowRink::Init(ASnowGameMode* InMode)
+void ASnowRink::Init(ASnowGameState* InMode)
 {
 	Mode = InMode;
 	Mode->Park->Rinks = &Rinks;
@@ -220,6 +222,8 @@ FString ASnowRink::Place()
 	const FSnowField& F = Mode->Terrain->Field;
 	FRink R = Preview;
 	R.Flood = 0;
+	R.Id = 0;
+	R.bTheirs = false;
 	R.Seat(F, 1);
 	R.Measure(F, 1);
 	Rinks.Add(R);
@@ -247,7 +251,7 @@ void ASnowRink::Finish(int32 I)
 {
 	FRink& R = Rinks[I];
 	R.Flood = 1;
-	Spread(R, -R.HalfLength() - 1, R.HalfLength() + 1, 1e6f, false);
+	Spread(R, -R.HalfLength() - 1, R.HalfLength() + 1, 1e6f, R.bTheirs ? FSnowField::EFreeze::Mark : FSnowField::EFreeze::Flood);
 	Smooth(R);
 	R.Measure(Mode->Terrain->Field, 1);
 	DrawRink(Marks[I], R);
@@ -282,9 +286,42 @@ bool ASnowRink::Flood(int32 I)
 		if (R.Level < FRink::Enough) return false;
 	}
 	R.Flood = 0.001f;
+	R.bTheirs = false;
 	Mode->Park->RinksChanged();
 	DrawRink(Marks[I], R);
 	return true;
+}
+
+int32 ASnowRink::SetRink(uint32 Id, const FRink& Like, FRink::EStage Stage)
+{
+	int32 I = Rinks.IndexOfByPredicate([Id](const FRink& R) { return R.Id == Id; });
+	if (I == INDEX_NONE)
+	{
+		if (Rinks.Num() >= 64) return INDEX_NONE;
+		I = Rinks.Add(Like);
+		Rinks[I].Id = Id;
+		Rinks[I].Flood = 0;
+		Marks.Add(NewMarks());
+		DrawPlan(Marks[I], Rinks[I], FColor(255, 150, 30, 0));
+		Rinks[I].Measure(Mode->Terrain->Field, 1);
+	}
+	FRink& R = Rinks[I];
+	// Water put on by two players at once would count twice, so only one of them runs it; the host goes first.
+	if (Stage == FRink::EStage::Wet && R.Stage() == FRink::EStage::Wet) R.bTheirs |= Mode->IsGuest();
+	else if (Stage == FRink::EStage::Wet)
+	{
+		R.Flood = 0.001f;
+		R.bTheirs = true;
+		R.Late = 0;
+		DrawRink(Marks[I], R);
+	}
+	if (Stage == FRink::EStage::Ice && !R.Frozen())
+	{
+		R.bTheirs = true;
+		Finish(I);
+	}
+	Mode->Park->RinksChanged();
+	return I;
 }
 
 int32 ASnowRink::At(const FVector2D& P) const { return Rinks.IndexOfByPredicate([&](const FRink& R) { return R.Outside(P) < 0; }); }
@@ -312,7 +349,7 @@ void ASnowRink::Scratch(const FVector& A, const FVector& B)
 	CutCursor = (CutCursor + 1) % MaxCuts;
 }
 
-void ASnowRink::Spread(const FRink& R, float From, float To, float Front, bool bKeepSnow)
+void ASnowRink::Spread(const FRink& R, float From, float To, float Front, FSnowField::EFreeze How)
 {
 	FSnowTool T;
 	const float Mid = (From + To) / 2;
@@ -328,7 +365,7 @@ void ASnowRink::Spread(const FRink& R, float From, float To, float Front, bool b
 		const float Edge = 0.5f - R.Outside(R.ToWorld(A, L)) / (2 * Snow::Cell);
 		const float Wet = (Front - A - 0.7f * FMath::Sin(L * 0.9f) - 0.4f * FMath::Sin(L * 2.3f + A)) / 0.6f;
 		return FMath::Clamp(FMath::Min(Edge, Wet), 0.f, 1.f);
-	}, bKeepSnow);
+	}, How);
 }
 
 void ASnowRink::Tick(float Dt)
@@ -355,15 +392,28 @@ void ASnowRink::Tick(float Dt)
 		const float HL = R.HalfLength(), Way = 2 * HL + 4, Was = -HL - 2 + Way * R.Flood;
 		R.Flood = FMath::Min(1.f, R.Flood + Dt / (5 + HL * 0.25f));
 		const float Front = -HL - 2 + Way * R.Flood;
-		Spread(R, Was - 2.5f, Front + 1.2f, Front, false);
+		Spread(R, Was - 2.5f, Front + 1.2f, Front, R.bTheirs ? FSnowField::EFreeze::Mark : FSnowField::EFreeze::Flood);
 		if (!R.Frozen()) continue;
+		if (R.bTheirs)
+		{
+			// Theirs is a moment behind. If nothing comes at all they have left, and the host lets the rest of the water on.
+			R.Flood = 0.999f;
+			R.Late += Dt;
+			if (R.Late > 4 && !Mode->IsGuest()) R.bTheirs = false;
+			continue;
+		}
 		Finish(I);
 		Mode->Groomer->Say(TEXT("The ice is ready - click it to go skating"));
 	}
 	Timer += Dt;
 	if (Timer < 0.5f) return;
 	Timer = 0;
-	for (FRink& R : Rinks) R.Measure(F, 1);
+	for (FRink& R : Rinks)
+	{
+		R.Measure(F, 1);
+		// Two players who clear the same snow at the same moment take it away twice. The host mends the ice for everyone.
+		if (R.bHole && R.Frozen() && Mode->Networked() && !Mode->IsGuest()) Spread(R, -R.HalfLength() - 1, R.HalfLength() + 1, 1e6f, FSnowField::EFreeze::Under);
+	}
 }
 
 void ASnowRink::Serialize(FArchive& Ar)
@@ -384,7 +434,7 @@ void ASnowRink::Serialize(FArchive& Ar)
 		Marks.Add(NewMarks());
 		if (bIce)
 		{
-			Spread(R, -R.HalfLength() - 1, R.HalfLength() + 1, 1e6f, true);
+			Spread(R, -R.HalfLength() - 1, R.HalfLength() + 1, 1e6f, FSnowField::EFreeze::Under);
 			DrawRink(Marks.Last(), R);
 		}
 		else DrawPlan(Marks.Last(), R, FColor(255, 150, 30, 0));

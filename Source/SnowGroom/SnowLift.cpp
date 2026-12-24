@@ -3,7 +3,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshKit.h"
-#include "SnowGameMode.h"
+#include "SnowGameState.h"
 #include "SnowGear.h"
 #include "SnowRink.h"
 #include "SnowScenery.h"
@@ -65,7 +65,7 @@ ASnowLift::ASnowLift()
 	RootComponent = CreateDefaultSubobject<USceneComponent>("Root");
 }
 
-void ASnowLift::Init(ASnowGameMode* InMode)
+void ASnowLift::Init(ASnowGameState* InMode)
 {
 	Mode = InMode;
 	BuildMeshes();
@@ -399,6 +399,19 @@ void ASnowLift::Remove(int32 I)
 	Parts.RemoveAt(I);
 	Lifts.RemoveAt(I);
 	Solidify();
+}
+
+int32 ASnowLift::SetLift(const FLift& Like)
+{
+	const int32 I = Lifts.IndexOfByPredicate([&](const FLift& L) { return L.Id == Like.Id; });
+	if (I != INDEX_NONE)
+	{
+		Lifts[I].bOn = Like.bOn;   // nothing else about it can change
+		return I;
+	}
+	if (Lifts.Num() >= 64) return INDEX_NONE;
+	Add(Like);
+	return Lifts.Num() - 1;
 }
 
 void ASnowLift::Solidify()

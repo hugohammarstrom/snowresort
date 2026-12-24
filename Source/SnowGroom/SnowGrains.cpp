@@ -79,11 +79,13 @@ void FSnowGrains::Clear()
 {
 	while (Pos.Num()) Remove(Pos.Num() - 1);
 	for (float& P : Pending) P = 0;
+	for (int32& N : Ahead) N = 0;
 	Carried = 0;
 }
 
 void FSnowGrains::SettleAll(FSnowField& Field)
 {
+	if (bShadow) { Clear(); return; }
 	const FVector2D Any = Pos.Num() ? FVector2D(Pos[0].X, Pos[0].Y) : FVector2D::ZeroVector;
 	float Rest = 0;
 	for (float P : Pending) Rest += P;
@@ -193,6 +195,7 @@ void FSnowGrains::Reorder()
 void FSnowGrains::Step(FSnowField& Field, const FGrainMachine& M, float Dt)
 {
 	Carried = 0;
+	for (int32& N : Ahead) N = 0;
 	Last = M;
 	if (!Pos.Num() || Dt <= 0) return;
 	const FTransform3f Frame(M.Frame);
@@ -311,12 +314,14 @@ void FSnowGrains::Step(FSnowField& Field, const FGrainMachine& M, float Dt)
 	const FVector2f Tl(M.Tiller), Fw(FVector2D(M.Frame.GetUnitAxis(EAxis::X)).GetSafeNormal());
 	const bool bCrowded = Pos.Num() > Max * 9 / 10;
 	int32 Quota = 160 + FMath::Max(0, Pos.Num() - Max);
-	int32 Pushed = 0;
+	int32 Pushed = 0, Cull = 12;
 	for (int32 I = Pos.Num() - 1; I >= 0; --I)
 	{
 		const FVector3f P = Pos[I], Q = ToBlade(P), B = Frame.InverseTransformPosition(P);
 		const bool bPushed = Q.X > -0.1f && Q.X < 2.4f && FMath::Abs(Q.Y) < M.BladeHalfW + 0.1f && Q.Z > 0 && Q.Z < 1.6f && M.BladeLift < 0.8f;
 		if (bPushed) Carried += Volume;
+		int32& There = Ahead[FMath::Clamp(int32((Q.Y / FMath::Max(0.1f, M.BladeHalfW) * 0.5f + 0.5f) * Bins), 0, Bins - 1)];
+		const int32 Most = Want[&There - Ahead];
 
 		bool bSettle = FMath::Abs(FMath::Abs(B.Y) - M.TrackY) < M.TrackHalfW - 0.04f && FMath::Abs(B.X) < M.TrackHalfL && B.Z < 0.3f;
 		const bool bLaid = Q.X < 0 && Q.X > -0.8f && FMath::Abs(Q.Y) < M.BladeHalfW && Q.Z < R;
@@ -339,6 +344,11 @@ void FSnowGrains::Step(FSnowField& Field, const FGrainMachine& M, float Dt)
 			Anchor[I] = P;
 			AnchorAge[I] = 0;
 		}
+		if (bShadow && bPushed && Cull > 0 && There > Most + Most / 20)
+		{
+			bSettle = true;
+			--Cull;
+		}
 		// Hard cap: give up whatever is not in front of the blade first.
 		// A full blade sheds from its outer edges into windrows.
 		FVector3f At = P;
@@ -352,8 +362,12 @@ void FSnowGrains::Step(FSnowField& Field, const FGrainMachine& M, float Dt)
 				At = Frame.TransformPosition(FVector3f(M.BladeX - L * AS, L * AC, 0));
 			}
 		}
-		if (!bSettle) continue;
-		Field.Deposit(FVector2D(At.X, At.Y), Volume, bLaid && M.bBuilding ? 0.85f : 0.45f);
+		if (!bSettle)
+		{
+			There += bPushed;
+			continue;
+		}
+		if (!bShadow) Field.Deposit(FVector2D(At.X, At.Y), Volume, bLaid && M.bBuilding ? 0.85f : 0.45f);
 		Remove(I);
 	}
 }
