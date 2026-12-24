@@ -3,6 +3,7 @@
 #include "Engine/World.h"
 #include "Groomer.h"
 #include "HAL/FileManager.h"
+#include "Horse.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
@@ -129,6 +130,8 @@ void ASnowGameMode::StartPlay()
 	Sled->Init(this);
 	Skier = W->SpawnActor<ASkier>();
 	Skier->Init(this);
+	Horse = W->SpawnActor<AHorse>();
+	Horse->Init(this);
 	Walker = W->SpawnActor<AWalker>();
 	Walker->Init(this);
 	Rink = W->SpawnActor<ASnowRink>();

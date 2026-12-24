@@ -79,12 +79,14 @@ public:
 	void GoSkating(int32 Rink = INDEX_NONE);
 	/** On foot, on ice. */
 	bool CanLaceUp() const;
-	// --- Skijoring: a rope from the snowmobile to the skis. See Skijoring.cpp
+	// --- Skijoring: a rope from the horse, or the snowmobile, to the skis. See Skijoring.cpp
 	bool bRope = false;              // held at both ends
-	bool bPartner = false;           // someone else is out: driving the snowmobile, or on skis behind it
-	bool bOnTrail = false;           // the driver is following a trail
-	float TowPace = 0;               // m/s asked of the driver
+	bool bPartner = false;           // someone else is out: riding the horse, or on skis behind the snowmobile
+	bool bOnTrail = false;           // the horse is following a trail
+	float TowPace = 0;               // m/s asked of the horse
 	void ToggleRope();
+	/** Whatever is at the front end of the rope. */
+	ASnowmobile& Puller() const;
 	// --- Build mode: the view leaves the machine and flies
 	bool bFly = false;
 	void SetFly(bool bOn, bool bForTool = false);

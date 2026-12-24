@@ -32,6 +32,7 @@ public:
 	UPROPERTY() TObjectPtr<class ASnowGear> Gear;
 	UPROPERTY() TObjectPtr<class ASnowmobile> Sled;
 	UPROPERTY() TObjectPtr<class ASkier> Skier;
+	UPROPERTY() TObjectPtr<class AHorse> Horse;
 	UPROPERTY() TObjectPtr<class AWalker> Walker;
 	UPROPERTY() TObjectPtr<class ASkater> Skater;
 	UPROPERTY() TObjectPtr<class ASnowRink> Rink;

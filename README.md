@@ -23,7 +23,7 @@ Machines are driven from the keyboard or a controller; the mouse builds. The pan
 | Skijoring: take or let go of the rope | `G` on skis or the snowmobile | X |
 | Camera, map, menu | `C`, `M`, `Esc` | R3, Back, Start |
 
-- **Skijoring**: on skis, `G` brings a snowmobile with a driver. `W` and `S` ask for more or less speed, `A` and `D` carve out to the sides, and `Space` still jumps. The driver follows a trail if there is one, and otherwise bends the way you carve, around the trees. On the snowmobile, `G` puts a friend on skis behind you instead. Fall and you lose the rope; `G` takes it up again.
+- **Skijoring**: on skis, `G` brings a horse and rider with a rope to hold on to. `W` and `S` ask for more or less speed, `A` and `D` carve out to the sides, and `Space` still jumps. The horse follows a trail if there is one, and otherwise bends the way you carve, around the trees. Fall and you lose the rope; `G` takes it up again. On the snowmobile, `G` puts a friend on skis behind you.
 - **Ice rinks**: the Rink tool (`9`) plans one of three sizes; flat ground like the base suits it best. The outline is the height of the finished ice, and the height map shows where snow is too high or low. Drive over it with the blade down, which follows the plan by itself. At 90% level, click the rink and flood it: the water evens out the rest and freezes. Snow that lands on the ice is cleared with the blade, or by resurfacing from the same menu, which also takes away the skate marks.
 - **Skating**: from the rink's menu, the Skates button, or `F` on foot on the ice. `W` strides, `A` and `D` carve, `S` stops and then goes backwards, `Space` jumps and `A`/`D` spin in the air. Land across your blades and you fall. `F` takes the skates off.
 - **Right-drag** looks around and **scroll** zooms.
@@ -52,8 +52,8 @@ A gamepad works for driving. Progress saves on quit and from the menu, to `Saved
 | `SnowRink` | Ice rinks: planning, levelling, flooding, skate marks. The ice itself is part of `SnowField` |
 | `SnowTerrain` | Streams and meshes the snow field as a quadtree |
 | `Groomer`, `GroomerTools` | Vehicle physics, implements, camera; mouse tools and picking |
-| `Snowmobile`, `Skier`, `Walker`, `Skater` | The sled, the skis, the player on foot and on skates: handling, jumps, marks in the snow |
-| `Skijoring` | The rope between sled and skis, and whoever is at the other end of it |
+| `Snowmobile`, `Skier`, `Horse`, `Walker`, `Skater` | The sled, the skis, the horse and the player on foot and on skates: handling, jumps, marks in the snow |
+| `Skijoring` | The rope from the horse or the sled to the skis, and whoever is at the other end of it |
 | `TrailNetwork` | Trail layout, rating, poles |
 | `SnowScenery` | Forest, rocks, chairlift, base |
 | `SnowSky`, `SnowHud` | Light and weather, interface |
