@@ -33,6 +33,8 @@ public:
 	UPROPERTY() TObjectPtr<class ASnowmobile> Sled;
 	UPROPERTY() TObjectPtr<class ASkier> Skier;
 	UPROPERTY() TObjectPtr<class AWalker> Walker;
+	UPROPERTY() TObjectPtr<class ASkater> Skater;
+	UPROPERTY() TObjectPtr<class ASnowRink> Rink;
 	UPROPERTY() TObjectPtr<class ASnowSky> Sky;
 	UPROPERTY() TObjectPtr<class AGroomer> Groomer;
 	static constexpr int32 FirstSeed = 1912;

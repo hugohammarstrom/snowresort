@@ -20,9 +20,12 @@ public:
 	int32 Steps = 0;              // footfalls so far
 	float Firmness = 1;           // of the snow under the last one
 
-private:
+protected:
+	static constexpr float Thigh = 0.42f, Shin = 0.44f, Sole = 0.05f;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Shins;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Arms;
+
+private:
 	float Stride = 0, Amp = 0, Sink = 0;
 	/** Machines are solid, and shaped like machines rather than circles. */
 	void KeepOut(FVector2D& At) const;

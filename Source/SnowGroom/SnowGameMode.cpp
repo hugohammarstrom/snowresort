@@ -9,11 +9,13 @@
 #include "Misc/Paths.h"
 #include "Serialization/ArchiveLoadCompressedProxy.h"
 #include "Serialization/ArchiveSaveCompressedProxy.h"
+#include "Skater.h"
 #include "Skier.h"
 #include "Walker.h"
 #include "SnowGear.h"
 #include "SnowHud.h"
 #include "SnowPark.h"
+#include "SnowRink.h"
 #include "SnowScenery.h"
 #include "SnowSky.h"
 #include "SnowTerrain.h"
@@ -27,7 +29,8 @@ static constexpr int32 SaveV4 = 0x53474D34;      // "SGM4" adds cannons and lamp
 static constexpr int32 SaveV5 = 0x53474D35;      // "SGM5" adds the snowmobile
 static constexpr int32 SaveV6 = 0x53474D36;      // "SGM6" records the mountain's seed
 static constexpr int32 SaveV7 = 0x53474D37;      // "SGM7" adds the planned width of trails
-static constexpr int32 SaveMagic = 0x53474D38;   // "SGM8" adds the points trails were drawn with; bump when the layout changes
+static constexpr int32 SaveV8 = 0x53474D38;      // "SGM8" adds the points trails were drawn with
+static constexpr int32 SaveMagic = 0x53474D39;   // "SGM9" adds ice rinks; bump when the layout changes
 
 ASnowGameMode::ASnowGameMode()
 {
@@ -128,6 +131,10 @@ void ASnowGameMode::StartPlay()
 	Skier->Init(this);
 	Walker = W->SpawnActor<AWalker>();
 	Walker->Init(this);
+	Rink = W->SpawnActor<ASnowRink>();
+	Rink->Init(this);
+	Skater = W->SpawnActor<ASkater>();
+	Skater->Init(this);
 	UE_LOG(LogTemp, Display, TEXT("Mountain built in %.2f s"), FPlatformTime::Seconds() - T0);
 
 	Groomer = Cast<AGroomer>(UGameplayStatics::GetPlayerPawn(W, 0));
@@ -185,6 +192,7 @@ bool ASnowGameMode::Save()
 		Park->SerializeStakes(Ar);
 		Gear->Serialize(Ar);
 		Sled->Serialize(Ar);
+		Rink->Serialize(Ar);
 		Ar.Flush();
 	}
 	// Write aside then swap, so a crash mid-write cannot destroy the previous save.
@@ -210,7 +218,7 @@ bool ASnowGameMode::Load()
 	if (Magic >= SaveV6) Ar << SavedSeed;
 	Terrain->Field.Serialize(Ar);
 	Scenery->Serialize(Ar);
-	Trails->Format = Magic >= SaveMagic ? 2 : Magic >= SaveV7 ? 1 : 0;
+	Trails->Format = Magic >= SaveV8 ? 2 : Magic >= SaveV7 ? 1 : 0;
 	Trails->Serialize(Ar);
 	Trails->Format = 2;
 	Groomer->SaveState(Ar);
@@ -218,6 +226,7 @@ bool ASnowGameMode::Load()
 	if (Magic >= SaveV3) Park->SerializeStakes(Ar);
 	if (Magic >= SaveV4) Gear->Serialize(Ar);
 	if (Magic >= SaveV5) Sled->Serialize(Ar);
+	if (Magic >= SaveMagic) Rink->Serialize(Ar);
 	Terrain->MarkAllDirty();
 	UE_LOG(LogTemp, Display, TEXT("Loaded save v%d: %d pages, %d trails, %d blueprints, cat at (%.1f %.1f), %s"), Magic - SaveV1 + 1, Terrain->Field.NumPages(),
 		Trails->Trails.Num(), Park->Designs.Num(), Groomer->Pos.X, Groomer->Pos.Y, Ar.IsError() ? TEXT("ERROR") : TEXT("ok"));

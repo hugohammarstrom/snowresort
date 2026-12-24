@@ -12,7 +12,6 @@
 
 namespace
 {
-	constexpr float Thigh = 0.42f, Shin = 0.44f, Sole = 0.05f;
 	FVector2D Dir2(float Yaw) { const double R = FMath::DegreesToRadians(Yaw); return FVector2D(FMath::Cos(R), FMath::Sin(R)); }
 }
 
